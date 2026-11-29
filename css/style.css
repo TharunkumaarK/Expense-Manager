@@ -300,6 +300,10 @@ button {
     color: var(--text-muted);
 }
 
+.text-primary {
+    color: var(--text-primary);
+}
+
 .text-red {
     color: var(--red);
 }
@@ -2001,10 +2005,12 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 }
 
 .btn-sm {
+    height: var(--control-height-compact);
     min-height: var(--control-height-compact);
     padding-inline: var(--space-3);
     gap: 6px;
     font-size: 0.78rem;
+    box-sizing: border-box;
 }
 
 .btn-sm svg {
@@ -2146,6 +2152,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 .wallets-toolbar-actions .btn-primary,
 .categories-header-actions .btn-primary,
 .ledger-quick-actions .btn-primary,
+.budgets-toolbar-actions .btn-primary,
 .budgets-header-actions .btn-primary,
 #btn-open-closing-wizard,
 #btn-header-add-category,
@@ -2164,6 +2171,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     .wallets-toolbar-actions .btn-primary,
     .categories-header-actions .btn-primary,
     .ledger-quick-actions .btn-primary,
+    .budgets-toolbar-actions .btn-primary,
     .budgets-header-actions .btn-primary,
     #btn-open-closing-wizard,
     #btn-header-add-category,
@@ -5764,10 +5772,13 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
 
     .budgets-toolbar-actions .btn {
         width: 100% !important;
+        height: 36px !important;
+        min-height: 36px !important;
         justify-content: center !important;
-        padding: 8px 10px !important;
+        padding: 0 10px !important;
         font-size: 0.78rem !important;
         white-space: nowrap !important;
+        box-sizing: border-box !important;
     }
 
     /* Reports Toolbar Mobile Breakpoint */
@@ -5845,10 +5856,13 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
 
     .reports-actions-group .btn {
         width: 100% !important;
+        height: 36px !important;
+        min-height: 36px !important;
         justify-content: center !important;
-        padding: 8px 10px !important;
+        padding: 0 10px !important;
         font-size: 0.78rem !important;
         white-space: nowrap !important;
+        box-sizing: border-box !important;
     }
 
     .reports-analytics-grid {
@@ -6045,7 +6059,7 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
     }
 
     /* General Button Touch Targets & Spacing */
-    .btn:not(.global-privacy-btn):not(#main-fab):not(.modal-overlay .btn):not(.bottom-sheet .btn):not(.wallet-config-modal .btn):not(.action-selector-card .btn):not(.category-manage-sheet .btn):not(.btn-primary) {
+    .btn:not(.global-privacy-btn):not(#main-fab):not(.modal-overlay .btn):not(.bottom-sheet .btn):not(.wallet-config-modal .btn):not(.action-selector-card .btn):not(.category-manage-sheet .btn):not(.btn-large):not(.btn-primary:not(.btn-sm):not(.budgets-toolbar-actions .btn):not(.reports-actions-group .btn):not(.ledger-quick-actions .btn):not(.header-action-btn)) {
         min-height: 38px;
         padding: 7px 12px;
         font-size: 0.80rem;
@@ -6062,8 +6076,8 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
     .wallet-config-modal .btn,
     .category-manage-sheet .btn,
     .action-selector-card .btn,
-    .btn-primary,
-    .btn-large {
+    .btn-large,
+    .btn-primary:not(.btn-sm):not(.budgets-toolbar-actions .btn):not(.reports-actions-group .btn):not(.ledger-quick-actions .btn):not(.header-action-btn) {
         min-height: var(--control-touch-height) !important;
         height: auto !important;
         padding: 10px 16px !important;
@@ -9503,6 +9517,27 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
     display: flex;
     align-items: center;
     gap: 10px;
+}
+
+.budgets-toolbar-actions .btn {
+    height: var(--control-height-compact);
+    min-height: var(--control-height-compact);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 var(--space-3);
+    font-size: 0.78rem;
+    font-weight: 600;
+    white-space: nowrap;
+    border-radius: var(--radius-button);
+    box-sizing: border-box;
+}
+
+.budgets-toolbar-actions .btn i,
+.budgets-toolbar-actions .btn svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
 }
 
 .budgets-toolbar-actions.hidden {

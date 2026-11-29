@@ -4009,7 +4009,7 @@ class App {
         if (activeCountries.length > 1) {
             selectorHtml = `
                 <div class="monthly-summary-pills" style="grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px;">
-                    <span class="text-xs text-muted" style="font-weight: 500;">Monthly Cash Flow</span>
+                    <span class="text-xs text-primary" style="font-weight: 500; color: var(--text-primary);">Monthly Cash Flow</span>
                     <div class="segmented-control" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border); padding: 2px; border-radius: 6px;">
                         ${activeCountries.map(c => `
                             <button class="segment-btn ${c === region ? 'active' : ''}" onclick="app.setMonthlySummaryRegion('${c}')" style="padding: 3px 10px; font-size: 0.75rem; border-radius: 4px;">
@@ -4017,6 +4017,12 @@ class App {
                             </button>
                         `).join('')}
                     </div>
+                </div>
+            `;
+        } else {
+            selectorHtml = `
+                <div class="monthly-summary-pills" style="grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px;">
+                    <span class="text-xs text-primary" style="font-weight: 500; color: var(--text-primary);">Monthly Cash Flow</span>
                 </div>
             `;
         }

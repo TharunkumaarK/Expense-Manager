@@ -311,26 +311,28 @@
         <div class="auth-container onboarding-container">
             <!-- Left Pane: Live Treasury Canvas -->
             <div class="auth-brand-pane onboarding-preview-pane">
-                <div class="onboarding-preview-intro">
-                    <div class="auth-brand-header">
-                        <div class="onboarding-step-pill" id="onboarding-step-pill">
-                            <span class="onboarding-step-dot"></span>
-                            <span id="onboarding-step-indicator">Step 1 of 4</span>
-                        </div>
-                        <h1 class="auth-brand-title">Setup Ledger</h1>
+                <div class="auth-brand-header">
+                    <div class="onboarding-step-pill" id="onboarding-step-pill">
+                        <span class="onboarding-step-dot"></span>
+                        <span id="onboarding-step-indicator">Step 1 of 4</span>
                     </div>
+                    <h1 class="auth-brand-title">Setup Ledger</h1>
+                </div>
+
+                <div class="auth-brand-content">
                     <p class="auth-headline" id="onboarding-preview-headline">Cross-border finances,<br>unified in one
                         ledger.</p>
-                </div>
 
-                <div class="auth-wallet-showcase onboarding-wallet-showcase" id="onboarding-live-showcase"
-                    aria-hidden="true">
-                    <!-- Cards dynamically rendered via JS based on selected countries and balances -->
-                </div>
+                    <!-- Live Dynamic Multi-Currency Wallet Showcase -->
+                    <div class="auth-wallet-showcase onboarding-wallet-showcase" id="onboarding-live-showcase"
+                        aria-hidden="true">
+                        <!-- Cards dynamically rendered via JS based on selected countries and balances -->
+                    </div>
 
-                <p class="auth-subhead" id="onboarding-preview-subhead">
-                    Configure your countries, monthly budgets, and starting balances.
-                </p>
+                    <p class="auth-subhead" id="onboarding-preview-subhead">
+                        Configure your countries, monthly budgets, and starting balances.
+                    </p>
+                </div>
             </div>
 
             <!-- Centre Vertical Divider -->
@@ -382,7 +384,7 @@
                             <i data-lucide="arrow-left"></i>
                             <span>Back</span>
                         </button>
-                        <button type="button" id="onboarding-next-btn" class="btn btn-secondary onboarding-btn-next">
+                        <button type="button" id="onboarding-next-btn" class="btn btn-primary onboarding-btn-next">
                             <span id="onboarding-next-text">Continue</span>
                             <i data-lucide="arrow-right" id="onboarding-next-icon"></i>
                         </button>
@@ -401,7 +403,7 @@
                         <p class="onboarding-modal-subtitle" id="onboarding-add-modal-subtitle">Configure account
                             details and appearance</p>
                     </div>
-                    <button type="button" class="btn btn-secondary onboarding-modal-close-btn" id="onboarding-add-modal-close"
+                    <button type="button" class="icon-btn onboarding-modal-close-btn" id="onboarding-add-modal-close"
                         aria-label="Close dialog">
                         <i data-lucide="x"></i>
                     </button>
@@ -449,7 +451,7 @@
                     <div class="onboarding-modal-footer">
                         <button type="button" class="btn btn-secondary onboarding-modal-cancel-btn"
                             id="onboarding-add-modal-cancel">Cancel</button>
-                        <button type="submit" class="btn btn-secondary onboarding-modal-submit-btn"
+                        <button type="submit" class="btn btn-primary onboarding-modal-submit-btn"
                             id="onboarding-add-modal-submit">Add Account</button>
                     </div>
                 </form>
@@ -4043,7 +4045,6 @@
     <script src="js/charts.js?v=20261118_v123"></script>
     <script src="js/wallet.js?v=20261118_v123"></script>
     <script src="js/onboarding.js?v=20261118_v123"></script>
-    <script src="js/print-report.js"></script>
     <script src="js/app.js?v=20261118_v123"></script>
     <script src="js/startup.js"></script>
 </body>
