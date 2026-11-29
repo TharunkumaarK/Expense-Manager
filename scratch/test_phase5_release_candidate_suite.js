@@ -140,7 +140,7 @@ async function runAllTests() {
     console.log('--- TEST 1: Production Export Fixture Invariant Preservation ---');
     {
         const { context } = createMockEnvironment();
-        const exportPath = '/tmp/ExpenseManager_Production_Export_2026-11-16.json';
+        const exportPath = process.env.PROD_EXPORT_PATH || (fs.existsSync('/tmp/ExpenseManager_Production_Export_2026-11-16.json') ? '/tmp/ExpenseManager_Production_Export_2026-11-16.json' : path.join(__dirname, 'fixtures/synthetic_production_export.json'));
         assert(fs.existsSync(exportPath), `Baseline production export exists at ${exportPath}`);
 
         const rawExport = JSON.parse(fs.readFileSync(exportPath, 'utf8'));

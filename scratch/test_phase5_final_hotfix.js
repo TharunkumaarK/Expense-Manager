@@ -226,6 +226,10 @@ async function runHotfixTests() {
             'Bank': { id: 'Bank', type: 'bank', region: 'JP', balance: 100000, currency: '¥' },
             'IndiaBank': { id: 'IndiaBank', type: 'bank', region: 'IN', balance: 75000, currency: '₹' }
         };
+        context.storage.state.categories = {
+            JP: [{ id: 'food', name: 'Food', budget: 10000, isActive: true }],
+            IN: [{ id: 'food', name: 'Food', budget: 10000, isActive: true }]
+        };
         context.storage.state.transactions = [];
         context.storage.state.revision = 1;
         context.storage.saveData();

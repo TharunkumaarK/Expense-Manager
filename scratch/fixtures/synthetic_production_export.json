@@ -1,0 +1,1139 @@
+{
+  "exportedAt": "2026-11-16T12:00:00.000Z",
+  "source": "ExpenseManager",
+  "state": {
+    "currentMonthKey": "2026-11",
+    "wallets": {
+      "Cash": {
+        "id": "Cash",
+        "balance": 12698,
+        "currency": "¥",
+        "region": "JP",
+        "type": "cash"
+      },
+      "PayPay": {
+        "id": "PayPay",
+        "balance": 14842,
+        "currency": "¥",
+        "region": "JP",
+        "type": "digital"
+      },
+      "Salary Account": {
+        "id": "Salary Account",
+        "balance": 31907,
+        "currency": "¥",
+        "region": "JP",
+        "type": "bank"
+      },
+      "Bank of Baroda": {
+        "id": "Bank of Baroda",
+        "balance": 5500,
+        "currency": "₹",
+        "region": "IN",
+        "type": "bank"
+      },
+      "Credit Card": {
+        "id": "Credit Card",
+        "balance": 0,
+        "currency": "₹",
+        "region": "IN",
+        "type": "credit"
+      },
+      "Axis Bank": {
+        "id": "Axis Bank",
+        "balance": 46794.53,
+        "currency": "₹",
+        "region": "IN",
+        "type": "bank"
+      }
+    },
+    "categories": {
+      "JP": [
+        {
+          "id": "jp-food",
+          "name": "Food",
+          "budget": 40000
+        }
+      ],
+      "IN": [
+        {
+          "id": "in-groceries",
+          "name": "Groceries",
+          "budget": 20000
+        }
+      ]
+    },
+    "transactions": [
+      {
+        "id": "1000",
+        "type": "expense",
+        "walletId": "Cash",
+        "amount": 100,
+        "date": "2026-11-01",
+        "categoryId": "jp-food",
+        "note": "Synthetic Tx 1000"
+      },
+      {
+        "id": "1001",
+        "type": "expense",
+        "walletId": "Cash",
+        "amount": 110,
+        "date": "2026-11-02",
+        "categoryId": "jp-food",
+        "note": "Synthetic Tx 1001"
+      },
+      {
+        "id": "1002",
+        "type": "expense",
+        "walletId": "Cash",
+        "amount": 120,
+        "date": "2026-11-03",
+        "categoryId": "jp-food",
+        "note": "Synthetic Tx 1002"
+      },
+      {
+        "id": "1003",
+        "type": "expense",
+        "walletId": "Cash",
+        "amount": 130,
+        "date": "2026-11-04",
+        "categoryId": "jp-food",
+        "note": "Synthetic Tx 1003"
+      },
+      {
+        "id": "1004",
+        "type": "expense",
+        "walletId": "Cash",
+        "amount": 140,
+        "date": "2026-11-05",
+        "categoryId": "jp-food",
+        "note": "Synthetic Tx 1004"
+      },
+      {
+        "id": "1005",
+        "type": "expense",
+        "walletId": "Cash",
+        "amount": 150,
+        "date": "2026-11-06",
+        "categoryId": "jp-food",
+        "note": "Synthetic Tx 1005"
+      },
+      {
+        "id": "1006",
+        "type": "expense",
+        "walletId": "Cash",
+        "amount": 160,
+        "date": "2026-11-07",
+        "categoryId": "jp-food",
+        "note": "Synthetic Tx 1006"
+      }
+    ],
+    "history": [
+      {
+        "monthKey": "2026-10",
+        "closedAt": "2026-10-31T23:59:59.000Z",
+        "transactions": [
+          {
+            "id": "1007",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 200,
+            "date": "2026-10-01",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1007"
+          },
+          {
+            "id": "1008",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 205,
+            "date": "2026-10-02",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1008"
+          },
+          {
+            "id": "1009",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 210,
+            "date": "2026-10-03",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1009"
+          },
+          {
+            "id": "1010",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 215,
+            "date": "2026-10-04",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1010"
+          },
+          {
+            "id": "1011",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 220,
+            "date": "2026-10-05",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1011"
+          },
+          {
+            "id": "1012",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 225,
+            "date": "2026-10-06",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1012"
+          },
+          {
+            "id": "1013",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 230,
+            "date": "2026-10-07",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1013"
+          },
+          {
+            "id": "1014",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 235,
+            "date": "2026-10-08",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1014"
+          },
+          {
+            "id": "1015",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 240,
+            "date": "2026-10-09",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1015"
+          },
+          {
+            "id": "1016",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 245,
+            "date": "2026-10-10",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1016"
+          },
+          {
+            "id": "1017",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 250,
+            "date": "2026-10-11",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1017"
+          },
+          {
+            "id": "1018",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 255,
+            "date": "2026-10-12",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1018"
+          },
+          {
+            "id": "1019",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 260,
+            "date": "2026-10-13",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1019"
+          },
+          {
+            "id": "1020",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 265,
+            "date": "2026-10-14",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1020"
+          },
+          {
+            "id": "1021",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 270,
+            "date": "2026-10-15",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1021"
+          },
+          {
+            "id": "1022",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 275,
+            "date": "2026-10-16",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1022"
+          },
+          {
+            "id": "1023",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 280,
+            "date": "2026-10-17",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1023"
+          },
+          {
+            "id": "1024",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 285,
+            "date": "2026-10-18",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1024"
+          },
+          {
+            "id": "1025",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 290,
+            "date": "2026-10-19",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1025"
+          },
+          {
+            "id": "1026",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 295,
+            "date": "2026-10-20",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1026"
+          },
+          {
+            "id": "1027",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 300,
+            "date": "2026-10-21",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1027"
+          },
+          {
+            "id": "1028",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 305,
+            "date": "2026-10-22",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1028"
+          },
+          {
+            "id": "1029",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 310,
+            "date": "2026-10-23",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1029"
+          },
+          {
+            "id": "1030",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 315,
+            "date": "2026-10-24",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1030"
+          },
+          {
+            "id": "1031",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 320,
+            "date": "2026-10-25",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1031"
+          },
+          {
+            "id": "1032",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 325,
+            "date": "2026-10-26",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1032"
+          },
+          {
+            "id": "1033",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 330,
+            "date": "2026-10-27",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1033"
+          },
+          {
+            "id": "1034",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 335,
+            "date": "2026-10-28",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1034"
+          },
+          {
+            "id": "1035",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 340,
+            "date": "2026-10-01",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1035"
+          },
+          {
+            "id": "1036",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 345,
+            "date": "2026-10-02",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1036"
+          },
+          {
+            "id": "1037",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 350,
+            "date": "2026-10-03",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1037"
+          },
+          {
+            "id": "1038",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 355,
+            "date": "2026-10-04",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1038"
+          },
+          {
+            "id": "1039",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 360,
+            "date": "2026-10-05",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1039"
+          },
+          {
+            "id": "1040",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 365,
+            "date": "2026-10-06",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1040"
+          },
+          {
+            "id": "1041",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 370,
+            "date": "2026-10-07",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1041"
+          },
+          {
+            "id": "1042",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 375,
+            "date": "2026-10-08",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1042"
+          },
+          {
+            "id": "1043",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 380,
+            "date": "2026-10-09",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1043"
+          },
+          {
+            "id": "1044",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 385,
+            "date": "2026-10-10",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1044"
+          },
+          {
+            "id": "1045",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 390,
+            "date": "2026-10-11",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1045"
+          },
+          {
+            "id": "1046",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 395,
+            "date": "2026-10-12",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1046"
+          },
+          {
+            "id": "1047",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 400,
+            "date": "2026-10-13",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1047"
+          },
+          {
+            "id": "1048",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 405,
+            "date": "2026-10-14",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1048"
+          },
+          {
+            "id": "1049",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 410,
+            "date": "2026-10-15",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1049"
+          },
+          {
+            "id": "1050",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 415,
+            "date": "2026-10-16",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1050"
+          },
+          {
+            "id": "1051",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 420,
+            "date": "2026-10-17",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1051"
+          },
+          {
+            "id": "1052",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 425,
+            "date": "2026-10-18",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1052"
+          },
+          {
+            "id": "1053",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 430,
+            "date": "2026-10-19",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1053"
+          },
+          {
+            "id": "1054",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 435,
+            "date": "2026-10-20",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1054"
+          },
+          {
+            "id": "1055",
+            "type": "expense",
+            "walletId": "Axis Bank",
+            "amount": 440,
+            "date": "2026-10-21",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1055"
+          }
+        ]
+      },
+      {
+        "monthKey": "2026-09",
+        "closedAt": "2026-09-30T23:59:59.000Z",
+        "transactions": [
+          {
+            "id": "1056",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 500,
+            "date": "2026-09-01",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1056"
+          },
+          {
+            "id": "1057",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 510,
+            "date": "2026-09-02",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1057"
+          },
+          {
+            "id": "1058",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 520,
+            "date": "2026-09-03",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1058"
+          },
+          {
+            "id": "1059",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 530,
+            "date": "2026-09-04",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1059"
+          },
+          {
+            "id": "1060",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 540,
+            "date": "2026-09-05",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1060"
+          },
+          {
+            "id": "1061",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 550,
+            "date": "2026-09-06",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1061"
+          },
+          {
+            "id": "1062",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 560,
+            "date": "2026-09-07",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1062"
+          },
+          {
+            "id": "1063",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 570,
+            "date": "2026-09-08",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1063"
+          },
+          {
+            "id": "1064",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 580,
+            "date": "2026-09-09",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1064"
+          },
+          {
+            "id": "1065",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 590,
+            "date": "2026-09-10",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1065"
+          },
+          {
+            "id": "1066",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 600,
+            "date": "2026-09-11",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1066"
+          },
+          {
+            "id": "1067",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 610,
+            "date": "2026-09-12",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1067"
+          },
+          {
+            "id": "1068",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 620,
+            "date": "2026-09-13",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1068"
+          },
+          {
+            "id": "1069",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 630,
+            "date": "2026-09-14",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1069"
+          },
+          {
+            "id": "1070",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 640,
+            "date": "2026-09-15",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1070"
+          },
+          {
+            "id": "1071",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 650,
+            "date": "2026-09-16",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1071"
+          },
+          {
+            "id": "1072",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 660,
+            "date": "2026-09-17",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1072"
+          },
+          {
+            "id": "1073",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 670,
+            "date": "2026-09-18",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1073"
+          },
+          {
+            "id": "1074",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 680,
+            "date": "2026-09-19",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1074"
+          },
+          {
+            "id": "1075",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 690,
+            "date": "2026-09-20",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1075"
+          },
+          {
+            "id": "1076",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 700,
+            "date": "2026-09-21",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1076"
+          },
+          {
+            "id": "1077",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 710,
+            "date": "2026-09-22",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1077"
+          },
+          {
+            "id": "1078",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 720,
+            "date": "2026-09-23",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1078"
+          },
+          {
+            "id": "1079",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 730,
+            "date": "2026-09-24",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1079"
+          },
+          {
+            "id": "1080",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 740,
+            "date": "2026-09-25",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1080"
+          },
+          {
+            "id": "1081",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 750,
+            "date": "2026-09-26",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1081"
+          },
+          {
+            "id": "1082",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 760,
+            "date": "2026-09-27",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1082"
+          },
+          {
+            "id": "1083",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 770,
+            "date": "2026-09-28",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1083"
+          },
+          {
+            "id": "1084",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 780,
+            "date": "2026-09-01",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1084"
+          },
+          {
+            "id": "1085",
+            "type": "expense",
+            "walletId": "Salary Account",
+            "amount": 790,
+            "date": "2026-09-02",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1085"
+          }
+        ]
+      },
+      {
+        "monthKey": "2026-08",
+        "closedAt": "2026-08-31T23:59:59.000Z",
+        "transactions": [
+          {
+            "id": "1086",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 300,
+            "date": "2026-08-01",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1086"
+          },
+          {
+            "id": "1087",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 310,
+            "date": "2026-08-02",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1087"
+          },
+          {
+            "id": "1088",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 320,
+            "date": "2026-08-03",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1088"
+          },
+          {
+            "id": "1089",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 330,
+            "date": "2026-08-04",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1089"
+          },
+          {
+            "id": "1090",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 340,
+            "date": "2026-08-05",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1090"
+          },
+          {
+            "id": "1091",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 350,
+            "date": "2026-08-06",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1091"
+          },
+          {
+            "id": "1092",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 360,
+            "date": "2026-08-07",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1092"
+          },
+          {
+            "id": "1093",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 370,
+            "date": "2026-08-08",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1093"
+          },
+          {
+            "id": "1094",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 380,
+            "date": "2026-08-09",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1094"
+          },
+          {
+            "id": "1095",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 390,
+            "date": "2026-08-10",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1095"
+          },
+          {
+            "id": "1096",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 400,
+            "date": "2026-08-11",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1096"
+          },
+          {
+            "id": "1097",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 410,
+            "date": "2026-08-12",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1097"
+          },
+          {
+            "id": "1098",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 420,
+            "date": "2026-08-13",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1098"
+          },
+          {
+            "id": "1099",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 430,
+            "date": "2026-08-14",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1099"
+          },
+          {
+            "id": "1100",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 440,
+            "date": "2026-08-15",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1100"
+          },
+          {
+            "id": "1101",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 450,
+            "date": "2026-08-16",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1101"
+          },
+          {
+            "id": "1102",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 460,
+            "date": "2026-08-17",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1102"
+          },
+          {
+            "id": "1103",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 470,
+            "date": "2026-08-18",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1103"
+          },
+          {
+            "id": "1104",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 480,
+            "date": "2026-08-19",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1104"
+          },
+          {
+            "id": "1105",
+            "type": "expense",
+            "walletId": "PayPay",
+            "amount": 490,
+            "date": "2026-08-20",
+            "categoryId": "jp-food",
+            "note": "Synthetic Tx 1105"
+          }
+        ]
+      },
+      {
+        "monthKey": "2026-07",
+        "closedAt": "2026-07-31T23:59:59.000Z",
+        "transactions": [
+          {
+            "id": "1106",
+            "type": "expense",
+            "walletId": "Bank of Baroda",
+            "amount": 150,
+            "date": "2026-07-01",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1106"
+          },
+          {
+            "id": "1107",
+            "type": "expense",
+            "walletId": "Bank of Baroda",
+            "amount": 160,
+            "date": "2026-07-02",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1107"
+          },
+          {
+            "id": "1108",
+            "type": "expense",
+            "walletId": "Bank of Baroda",
+            "amount": 170,
+            "date": "2026-07-03",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1108"
+          },
+          {
+            "id": "1109",
+            "type": "expense",
+            "walletId": "Bank of Baroda",
+            "amount": 180,
+            "date": "2026-07-04",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1109"
+          },
+          {
+            "id": "1110",
+            "type": "expense",
+            "walletId": "Bank of Baroda",
+            "amount": 190,
+            "date": "2026-07-05",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1110"
+          },
+          {
+            "id": "1111",
+            "type": "expense",
+            "walletId": "Bank of Baroda",
+            "amount": 200,
+            "date": "2026-07-06",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1111"
+          },
+          {
+            "id": "1112",
+            "type": "expense",
+            "walletId": "Bank of Baroda",
+            "amount": 210,
+            "date": "2026-07-07",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1112"
+          },
+          {
+            "id": "1113",
+            "type": "expense",
+            "walletId": "Bank of Baroda",
+            "amount": 220,
+            "date": "2026-07-08",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1113"
+          },
+          {
+            "id": "1114",
+            "type": "expense",
+            "walletId": "Bank of Baroda",
+            "amount": 230,
+            "date": "2026-07-09",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1114"
+          },
+          {
+            "id": "1115",
+            "type": "expense",
+            "walletId": "Bank of Baroda",
+            "amount": 240,
+            "date": "2026-07-10",
+            "categoryId": "in-groceries",
+            "note": "Synthetic Tx 1115"
+          }
+        ]
+      }
+    ]
+  }
+}

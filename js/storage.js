@@ -344,6 +344,13 @@ class StorageManager {
 
             // Snapshot state for atomic rollback on failure
             const preMutationSnapshot = JSON.parse(JSON.stringify(this.state));
+            const rollbackState = () => {
+                this.state = preMutationSnapshot;
+                if (this.state) {
+                    this._attachHistoryGetters(this.state);
+                    this._attachBudgetAccessors(this.state);
+                }
+            };
 
             // Set coordinator context flag to suppress nested duplicate saves
             this._inExclusiveTransaction = true;
@@ -353,21 +360,21 @@ class StorageManager {
                 result = await mutationFn(this.state);
             } catch (err) {
                 // Atomic rollback on exception
-                this.state = preMutationSnapshot;
+                rollbackState();
                 this._inExclusiveTransaction = false;
                 throw err;
             }
 
             if (result === false || (result && typeof result === 'object' && result.success === false)) {
                 // Atomic rollback on failure result
-                this.state = preMutationSnapshot;
+                rollbackState();
                 this._inExclusiveTransaction = false;
                 return result;
             }
 
             // Invariant validation: ensure financial state structure remains sound
             if (!this.state || typeof this.state !== 'object' || !this.state.wallets || !Array.isArray(this.state.transactions)) {
-                this.state = preMutationSnapshot;
+                rollbackState();
                 this._inExclusiveTransaction = false;
                 return {
                     success: false,
@@ -386,7 +393,7 @@ class StorageManager {
             // 5. Persist to local storage exactly once
             const saved = this._saveDataDirect();
             if (!saved) {
-                this.state = preMutationSnapshot;
+                rollbackState();
                 throw new Error("Local persistence failed (storage quota or access error).");
             }
 
@@ -1783,6 +1790,7 @@ class StorageManager {
         }
 
         const migratedState = previewResult.migratedState;
+        const preStateSnapshot = this.state;
 
         // 1. Emergency local snapshot before overwriting
         try {
@@ -1799,17 +1807,23 @@ class StorageManager {
         this._attachHistoryGetters(migratedState);
         this._attachBudgetAccessors(migratedState);
 
-        // 3. Atomically update in-memory state
-        this.state = migratedState;
-
-        // 4. Persist to localStorage
+        // 3. Persist to localStorage before committing in-memory replacement
         try {
-            localStorage.setItem(this.getActiveStorageKey(), JSON.stringify(this.state));
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(this.getActiveStorageKey(), JSON.stringify(migratedState));
+            }
         } catch (e) {
             console.error('[Migration] Failed to write migrated state to localStorage:');
+            this.state = preStateSnapshot;
+            if (this.state) {
+                this._attachHistoryGetters(this.state);
+                this._attachBudgetAccessors(this.state);
+            }
             return false;
         }
 
+        // 4. Atomically commit in-memory state only upon successful persistence
+        this.state = migratedState;
         console.log(`[Migration Gate] Schema v3 successfully persisted (${migratedState.transactions.length} continuous txs).`);
         return true;
     }
@@ -3252,7 +3266,7 @@ class StorageManager {
                         label: m.monthKey,
                         closedAt: new Date().toISOString(),
                         reason: `Budget Recovery: ${option}`,
-                        walletsSnapshot: JSON.parse(JSON.stringify(this.state.wallets || {})),
+                        walletsSnapshot: this.reconstructPeriodEndWallets(m.monthKey),
                         status: 'closed'
                     };
 
@@ -3338,6 +3352,54 @@ class StorageManager {
         }
     }
 
+    /**
+     * Reconstruct exact period-end wallet balances for historical month snapshots by
+     * identifying and rewinding subsequent transactions executed after targetMonthKey.
+     * @param {string} monthKey - YYYY-MM period boundary
+     * @returns {Object} Reconstructed wallets snapshot
+     */
+    reconstructPeriodEndWallets(monthKey) {
+        const walletsSnapshot = JSON.parse(JSON.stringify(this.state.wallets || {}));
+        const subsequentTxs = (this.state.transactions || []).filter(tx => {
+            const txMonth = (tx.date || '').slice(0, 7);
+            return txMonth > monthKey;
+        });
+
+        if (subsequentTxs.length > 0) {
+            for (const tx of subsequentTxs) {
+                const effType = tx.type || (tx.isIncome ? 'income' : (tx.sourceId && tx.destId ? 'transfer' : 'expense'));
+                if (effType === 'expense' && tx.walletId && walletsSnapshot[tx.walletId]) {
+                    walletsSnapshot[tx.walletId].balance = Number(walletsSnapshot[tx.walletId].balance || 0) + Number(tx.amount || 0);
+                } else if (effType === 'income' && tx.walletId && walletsSnapshot[tx.walletId]) {
+                    walletsSnapshot[tx.walletId].balance = Number(walletsSnapshot[tx.walletId].balance || 0) - Number(tx.amount || 0);
+                } else if (effType === 'transfer') {
+                    if (tx.sourceId && walletsSnapshot[tx.sourceId]) {
+                        walletsSnapshot[tx.sourceId].balance = Number(walletsSnapshot[tx.sourceId].balance || 0) + Number(tx.amount || 0);
+                    }
+                    if (tx.destId && walletsSnapshot[tx.destId]) {
+                        walletsSnapshot[tx.destId].balance = Number(walletsSnapshot[tx.destId].balance || 0) - Number(tx.amount || 0);
+                    }
+                } else if (effType === 'remittance') {
+                    if (tx.sourceId && walletsSnapshot[tx.sourceId]) {
+                        walletsSnapshot[tx.sourceId].balance = Number(walletsSnapshot[tx.sourceId].balance || 0) + Number(tx.sourceAmount || 0);
+                    }
+                    if (tx.destId && walletsSnapshot[tx.destId]) {
+                        walletsSnapshot[tx.destId].balance = Number(walletsSnapshot[tx.destId].balance || 0) - Number(tx.destAmount || 0);
+                    }
+                }
+            }
+            for (const w of Object.values(walletsSnapshot)) {
+                if (typeof walletManager !== 'undefined' && typeof walletManager.roundCurrency === 'function') {
+                    w.balance = walletManager.roundCurrency(w.balance, w.currency);
+                } else {
+                    const cur = (w.currency || '').toUpperCase();
+                    w.balance = (cur === '¥' || cur === 'JPY') ? Math.round(w.balance) : Math.round(w.balance * 100) / 100;
+                }
+            }
+        }
+        return walletsSnapshot;
+    }
+
     closeCurrentMonth(reason = "Manual Close", targetMonthKey = null) {
         if (!this.isInsideExclusiveTransaction()) {
             return this.runExclusive(async () => {
@@ -3357,12 +3419,14 @@ class StorageManager {
             return this.state.closedMonths[monthKey];
         }
 
+        const walletsSnapshot = this.reconstructPeriodEndWallets(monthKey);
+
         const snapshot = {
             monthKey: monthKey,
             label: monthKey,
             closedAt: new Date().toISOString(),
             reason: reason,
-            walletsSnapshot: JSON.parse(JSON.stringify(this.state.wallets || {})),
+            walletsSnapshot: walletsSnapshot,
             categoriesSnapshot: JSON.parse(JSON.stringify(this.state.categories || {})),
             status: 'closed'
         };

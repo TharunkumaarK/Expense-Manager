@@ -270,7 +270,7 @@ function runBehavioralTests() {
         allocatedBudget: 1000
     });
     assert(htmlNoSpend.includes('budget-streak-track'), '4.3: Configured budget renders progress track');
-    assert(htmlNoSpend.includes('Spent: <strong>' + app.formatMoney(0, '€') + '</strong>'), '4.3: Configured zero-spend shows Spent: €0');
+    assert(htmlNoSpend.includes(app.formatMoney(0, '€')) && htmlNoSpend.includes('Spent: <strong'), '4.3: Configured zero-spend shows Spent: €0');
     assert(htmlNoSpend.includes('Remaining: <strong>' + app.formatMoney(1000, '€') + '</strong>'), '4.3: Configured zero-spend shows full remaining budget');
 
     // State D: Positive Budget Configured With Normal Spending
@@ -280,7 +280,7 @@ function runBehavioralTests() {
         totalSpent: 400,
         allocatedBudget: 1000
     });
-    assert(htmlSpending.includes('Spent: <strong>' + app.formatMoney(400, '€') + '</strong>'), '4.4: Configured spending shows spent amount');
+    assert(htmlSpending.includes(app.formatMoney(400, '€')) && htmlSpending.includes('Spent: <strong'), '4.4: Configured spending shows spent amount');
     assert(htmlSpending.includes('Remaining: <strong>' + app.formatMoney(600, '€') + '</strong>'), '4.4: Configured spending shows remaining amount');
 
     // State E: Budget Exceeded

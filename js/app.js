@@ -331,17 +331,21 @@ class App {
     }
 
     scheduleFinancialFigureFit() {
+        if (typeof requestAnimationFrame !== 'function') return;
         if (this.financialFigureFitFrame) return;
         this.financialFigureFitFrame = requestAnimationFrame(() => {
             this.financialFigureFitFrame = null;
             const view = document.getElementById(this.currentView);
-            if (!view) return;
+            if (!view || typeof view.querySelectorAll !== 'function') return;
 
             const amounts = [...view.querySelectorAll(
                 '.country-total-amount, .monthly-stat-value, [data-figure="budget-summary"], ' +
                 '[data-figure="financial-summary"], [data-figure="category"], [data-figure="wallet"], ' +
                 '[data-figure="regional"]'
             )].filter(amount => amount.getClientRects().length);
+
+            if (!amounts.length) return;
+            if (typeof document.createRange !== 'function' || typeof getComputedStyle !== 'function' || !document.documentElement) return;
 
             for (const amount of amounts) {
                 amount.classList.add('fit-financial-figure');
@@ -1484,6 +1488,11 @@ class App {
                 return false;
             }
 
+            if (!date || !Number.isFinite(getTransactionUtcDay(date))) {
+                alert('Please enter a valid calendar date.');
+                return false;
+            }
+
             const txMonth = (date || '').slice(0, 7);
             if (walletManager.isMonthClosed(txMonth)) {
                 alert(`Cannot record transactions in closed month ${txMonth}. This historical period is permanently sealed.`);
@@ -1646,7 +1655,7 @@ class App {
             }
             return true;
         } catch (err) {
-            console.error('[handleFormSubmit] Transaction submission error:');
+            console.error('[handleFormSubmit] Transaction submission error:', err);
             alert(err?.message || 'An error occurred while saving the transaction. Please try again.');
             return false;
         } finally {
@@ -1844,17 +1853,27 @@ class App {
         };
         const [label, icon, action = 'View synchronization details'] = states[status] || states.IDLE;
         const button = document.getElementById('sidebar-sync-indicator');
-        if (button && button.dataset.syncState !== status) {
-            button.dataset.syncState = status;
+        if (button && (!button.dataset || button.dataset.syncState !== status)) {
+            if (button.dataset) button.dataset.syncState = status;
             button.title = `${label}. ${action}.`;
-            button.setAttribute('aria-label', button.title);
+            if (typeof button.setAttribute === 'function') {
+                button.setAttribute('aria-label', button.title);
+            }
             const statusText = document.getElementById('sync-status-text');
-            statusText.textContent = label;
-            const graphic = document.createElement('i');
-            graphic.dataset.lucide = icon;
-            graphic.setAttribute('aria-hidden', 'true');
-            button.firstElementChild.replaceWith(graphic);
-            this.refreshIcons(button);
+            if (statusText) statusText.textContent = label;
+            if (typeof document.createElement === 'function') {
+                const graphic = document.createElement('i');
+                if (graphic.dataset) graphic.dataset.lucide = icon;
+                if (typeof graphic.setAttribute === 'function') {
+                    graphic.setAttribute('aria-hidden', 'true');
+                }
+                if (button.firstElementChild && typeof button.firstElementChild.replaceWith === 'function') {
+                    button.firstElementChild.replaceWith(graphic);
+                }
+            }
+            if (typeof this.refreshIcons === 'function') {
+                this.refreshIcons(button);
+            }
         }
 
         const details = document.getElementById('about-sync-status');
@@ -1862,7 +1881,7 @@ class App {
             const text = status === 'OFFLINE'
                 ? `${label} · ${pending ? 'Changes waiting to sync' : 'No changes waiting to sync'}`
                 : label;
-            details.dataset.syncState = status;
+            if (details.dataset) details.dataset.syncState = status;
             if (details.textContent !== text) details.textContent = text;
         }
         const confirmed = document.getElementById('about-last-synced');
@@ -1871,7 +1890,9 @@ class App {
                 confirmed.dateTime = lastConfirmedAt;
                 confirmed.textContent = new Date(lastConfirmedAt).toLocaleString();
             } else {
-                confirmed.removeAttribute('datetime');
+                if (typeof confirmed.removeAttribute === 'function') {
+                    confirmed.removeAttribute('datetime');
+                }
                 confirmed.textContent = 'Not yet confirmed';
             }
         }
@@ -3814,13 +3835,17 @@ class App {
     }
 
     renderTransactions() {
-        const activeTxs = this.getActiveTransactions();
-        const txs = activeTxs.slice(0, 5); // 5 items: compact, prevents unnecessarily tall rail card
+        const candidateTxs = this.isViewingPast()
+            ? this.getActiveTransactions()
+            : (typeof walletManager !== 'undefined' && typeof walletManager.getAllTransactions === 'function'
+                ? walletManager.getAllTransactions()
+                : (storage.state?.transactions || []));
+        const txs = candidateTxs.slice(0, 5); // 5 items: compact, prevents unnecessarily tall rail card
         const container = document.getElementById('recent-transactions-list');
         const countBadge = document.getElementById('dash-recent-count-badge');
 
         if (countBadge) {
-            countBadge.innerText = activeTxs.length > 0 ? `${activeTxs.length} Recorded` : 'This Month';
+            countBadge.innerText = candidateTxs.length > 0 ? `${candidateTxs.length} Recorded` : (this.isViewingPast() ? 'This Month' : 'Recent');
         }
 
         if (!container) return;
@@ -5616,84 +5641,138 @@ class App {
     }
 
     async saveLogEmiPayment() {
-        const date = document.getElementById('log-emi-date')?.value || (typeof getLocalDateString === 'function' ? getLocalDateString() : new Date().toISOString().split('T')[0]);
-        const amt = Number(document.getElementById('log-emi-amount')?.value);
-        const walletId = document.getElementById('log-emi-wallet')?.value;
-        const note = document.getElementById('log-emi-note')?.value.trim();
+        if (this._isSubmitting) return false;
+        this._isSubmitting = true;
 
-        if (!amt || isNaN(amt) || amt <= 0) {
-            alert('Please enter a valid EMI payment amount greater than zero.');
-            return;
-        }
+        try {
+            const date = document.getElementById('log-emi-date')?.value || (typeof getLocalDateString === 'function' ? getLocalDateString() : new Date().toISOString().split('T')[0]);
+            const amt = Number(document.getElementById('log-emi-amount')?.value);
+            const walletId = document.getElementById('log-emi-wallet')?.value;
+            const note = document.getElementById('log-emi-note')?.value.trim();
 
-        if (!walletId || !storage.state.wallets || !storage.state.wallets[walletId]) {
-            alert('Please select an active payment account.');
-            return;
-        }
-
-        const cfg = storage.state.loanConfig;
-        if (!cfg) return;
-
-        const loanCountry = cfg.country || 'IN';
-        const loanCurrency = cfg.currency || '₹';
-
-        const res = await storage.runExclusive(async (state) => {
-            const w = state.wallets?.[walletId];
-            if (!w) return { success: false, error: 'Selected wallet not found.' };
-
-            if (!state.loanConfig) {
-                return { success: false, error: 'Loan configuration not found.' };
+            if (!date || !Number.isFinite(getTransactionUtcDay(date))) {
+                alert('Please enter a valid calendar date.');
+                return false;
             }
 
-            // 1. Deduct payment from wallet balance
-            w.balance = (Number(w.balance) || 0) - amt;
-
-            // 2. Update loan configuration
-            const oldDues = Number(state.loanConfig.duesPaid) || 0;
-            state.loanConfig.duesPaid = oldDues + 1;
-            const oldPrincipal = Number(state.loanConfig.principalLeft) || 0;
-            state.loanConfig.principalLeft = Math.max(0, oldPrincipal - amt);
-
-            if (state.preferences?.loanTracking) {
-                state.preferences.loanTracking.duesPaid = state.loanConfig.duesPaid;
-                state.preferences.loanTracking.principalLeft = state.loanConfig.principalLeft;
+            const monthKey = date.slice(0, 7);
+            if (walletManager.isMonthClosed(monthKey)) {
+                alert(`Financial month ${monthKey} is closed. Cannot record EMI payment.`);
+                return false;
             }
 
-            // 3. Find or create loan category
-            const cats = state.categories?.[loanCountry] || [];
-            let loanCat = cats.find(c => c.id === 'in-loan' || c.name.toLowerCase().includes('loan') || c.name.toLowerCase().includes('emi'));
-            const catId = loanCat ? loanCat.id : (cats[0]?.id || 'in-loan');
+            if (!walletId || !storage.state.wallets || !storage.state.wallets[walletId]) {
+                alert('Please select an active payment account.');
+                return false;
+            }
 
-            // 4. Create expense transaction in continuous ledger
-            const txId = 'tx-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7);
-            const tx = {
-                id: txId,
-                type: 'expense',
-                isLoanPayment: true,
-                subType: 'loan_emi',
-                walletId: walletId,
-                categoryId: catId,
-                amount: amt,
-                note: note || `Loan EMI #${state.loanConfig.duesPaid}`,
-                date: date,
-                region: loanCountry,
-                currency: loanCurrency,
-                createdAt: new Date().toISOString()
-            };
+            const wallet = storage.state.wallets[walletId];
+            if (wallet.isArchived || wallet.archived) {
+                alert('Cannot record payment against an archived account.');
+                return false;
+            }
 
-            if (!Array.isArray(state.transactions)) state.transactions = [];
-            state.transactions.unshift(tx);
+            const cfg = storage.state.loanConfig;
+            if (!cfg || !cfg.enabled) {
+                alert('Loan configuration not found or disabled.');
+                return false;
+            }
 
-            return true;
-        });
+            const loanCountry = cfg.country || 'IN';
+            const loanCurrency = cfg.currency || '₹';
 
-        if (res && res.success !== false) {
-            this.closeModal('log-emi-modal');
-            this.renderAll();
-            this.renderLoanTracker();
-            alert(`EMI Payment of ${loanCurrency}${amt.toLocaleString()} recorded successfully!`);
-        } else {
-            alert(res?.error || 'Failed to record EMI payment.');
+            if (wallet.region !== loanCountry || wallet.currency !== loanCurrency) {
+                alert(`Selected account (${wallet.currency}) does not match loan currency (${loanCurrency}).`);
+                return false;
+            }
+
+            if (!walletManager.isValidAmount(amt, wallet.currency)) {
+                alert(`Please enter a valid monetary amount for ${wallet.currency}.`);
+                return false;
+            }
+
+            const res = await storage.runExclusive(async (state) => {
+                const w = state.wallets?.[walletId];
+                if (!w) return { success: false, error: 'Selected wallet not found.' };
+
+                if (w.region !== loanCountry || w.currency !== loanCurrency) {
+                    return { success: false, error: 'Account currency mismatch.' };
+                }
+
+                if (walletManager.isMonthClosed(monthKey)) {
+                    return { success: false, error: `Financial month ${monthKey} is closed.` };
+                }
+
+                if (!state.loanConfig || !state.loanConfig.enabled) {
+                    return { success: false, error: 'Loan configuration not found or disabled.' };
+                }
+
+                const tentativeBalance = walletManager.roundCurrency((Number(w.balance) || 0) - amt, w.currency);
+                if (!Number.isFinite(tentativeBalance)) {
+                    return { success: false, error: 'Invalid resulting account balance.' };
+                }
+
+                // 1. Deduct payment from wallet balance
+                w.balance = tentativeBalance;
+
+                // 2. Update loan configuration
+                const oldDues = Number(state.loanConfig.duesPaid) || 0;
+                state.loanConfig.duesPaid = oldDues + 1;
+                const oldPrincipal = Number(state.loanConfig.principalLeft) || 0;
+                const actualReduction = Math.min(oldPrincipal, amt);
+                state.loanConfig.principalLeft = Math.max(0, oldPrincipal - amt);
+
+                if (state.preferences?.loanTracking) {
+                    state.preferences.loanTracking.duesPaid = state.loanConfig.duesPaid;
+                    state.preferences.loanTracking.principalLeft = state.loanConfig.principalLeft;
+                }
+
+                // 3. Find or create loan category
+                const cats = state.categories?.[loanCountry] || [];
+                let loanCat = cats.find(c => c.id === 'in-loan' || c.name.toLowerCase().includes('loan') || c.name.toLowerCase().includes('emi'));
+                const catId = loanCat ? loanCat.id : (cats[0]?.id || 'in-loan');
+
+                // 4. Create expense transaction in continuous ledger
+                const txId = walletManager.generateTransactionId();
+                const tx = {
+                    id: txId,
+                    type: 'expense',
+                    isLoanPayment: true,
+                    subType: 'loan_emi',
+                    walletId: walletId,
+                    categoryId: catId,
+                    amount: amt,
+                    principalReduction: actualReduction,
+                    note: note || `Loan EMI #${state.loanConfig.duesPaid}`,
+                    date: date,
+                    region: loanCountry,
+                    currency: loanCurrency,
+                    createdAt: new Date().toISOString()
+                };
+
+                if (!Array.isArray(state.transactions)) state.transactions = [];
+                state.transactions.unshift(tx);
+                walletManager._sortContinuousTransactions();
+
+                return true;
+            });
+
+            if (res && res.success !== false) {
+                this.closeModal('log-emi-modal');
+                this.renderAll();
+                this.renderLoanTracker();
+                if (typeof this.showToast === 'function') {
+                    this.showToast(`EMI payment of ${loanCurrency}${amt.toLocaleString()} recorded successfully.`, 'success');
+                } else {
+                    alert(`EMI Payment of ${loanCurrency}${amt.toLocaleString()} recorded successfully!`);
+                }
+                return true;
+            } else {
+                alert(res?.error || 'Failed to record EMI payment.');
+                return false;
+            }
+        } finally {
+            this._isSubmitting = false;
         }
     }
 
@@ -9059,23 +9138,38 @@ class App {
     }
 
     showToast(message, type = 'info') {
+        if (typeof document === 'undefined') return;
         let container = document.getElementById('app-toast-container');
-        if (!container) {
+        if (!container && typeof document.createElement === 'function' && document.body) {
             container = document.createElement('div');
             container.id = 'app-toast-container';
-            container.setAttribute('role', 'status');
-            document.body.appendChild(container);
+            if (typeof container.setAttribute === 'function') {
+                container.setAttribute('role', 'status');
+            }
+            if (typeof document.body.appendChild === 'function') {
+                document.body.appendChild(container);
+            }
         }
+        if (!container || typeof document.createElement !== 'function') return;
         const toast = document.createElement('div');
         toast.className = 'app-toast';
-        toast.dataset.status = type;
+        if (toast.dataset) toast.dataset.status = type;
+        if (typeof toast.setAttribute === 'function') toast.setAttribute('data-status', type);
         toast.textContent = message;
-        container.appendChild(toast);
-        requestAnimationFrame(() => toast.classList.add('visible'));
-        setTimeout(() => {
-            toast.classList.remove('visible');
-            setTimeout(() => toast.remove(), 300);
-        }, 4000);
+        if (typeof container.appendChild === 'function') {
+            container.appendChild(toast);
+        }
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => toast.classList?.add?.('visible'));
+        } else if (toast.classList) {
+            toast.classList.add('visible');
+        }
+        if (typeof setTimeout === 'function') {
+            setTimeout(() => {
+                toast.classList?.remove?.('visible');
+                setTimeout(() => toast.remove?.(), 300);
+            }, 4000);
+        }
     }
 
     async confirmBudgetRecovery() {

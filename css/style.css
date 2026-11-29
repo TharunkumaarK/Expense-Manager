@@ -2025,7 +2025,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     --focus-ring: var(--secondary-text);
 }
 
-:is(.btn-primary, .btn-secondary, .fab):not(:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, #onboarding-screen *, .filter-trigger-btn, .text-rose, .text-danger)) {
+:is(.btn-primary, .btn-secondary, .fab):not(:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, #onboarding-screen :not(.btn-secondary), .filter-trigger-btn, .text-rose, .text-danger)) {
     --fill-opacity: 0;
     --fill-time: 150ms;
     isolation: isolate;
@@ -2038,8 +2038,8 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 .fab { box-shadow: var(--shadow-fab), var(--surface-highlight); }
 
-:is(.btn-primary, .btn-secondary, .fab):not(:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, #onboarding-screen *, .filter-trigger-btn, .text-rose, .text-danger))::before,
-:is(.btn-primary, .btn-secondary, .fab):not(:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, #onboarding-screen *, .filter-trigger-btn, .text-rose, .text-danger))::after {
+:is(.btn-primary, .btn-secondary, .fab):not(:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, #onboarding-screen :not(.btn-secondary), .filter-trigger-btn, .text-rose, .text-danger))::before,
+:is(.btn-primary, .btn-secondary, .fab):not(:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, #onboarding-screen :not(.btn-secondary), .filter-trigger-btn, .text-rose, .text-danger))::after {
     content: "";
     position: absolute;
     inset: calc(-1 * var(--action-stroke));
@@ -2069,7 +2069,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     :is(.btn-primary, .btn-secondary, .fab)::after { display: none; }
 }
 
-:is(.btn-primary, .btn-secondary, .fab):not(:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, #onboarding-screen *, .filter-trigger-btn, .text-rose, .text-danger)):not(:where(:disabled, [aria-disabled="true"], [aria-busy="true"])):is(.button-hover, .button-press, :active) {
+:is(.btn-primary, .btn-secondary, .fab):not(:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, #onboarding-screen :not(.btn-secondary), .filter-trigger-btn, .text-rose, .text-danger)):not(:where(:disabled, [aria-disabled="true"], [aria-busy="true"])):is(.button-hover, .button-press, :active) {
     --fill-opacity: 1;
     --fill-time: var(--action-fill-time);
     color: var(--action-ink);
@@ -2082,7 +2082,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     border-color: #777b85;
 }
 
-.btn-secondary:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, #onboarding-screen *, .filter-trigger-btn, .text-rose, .text-danger) {
+.btn-secondary:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, .filter-trigger-btn, .text-rose, .text-danger) {
     background-color: var(--control-surface);
     border-color: var(--control-border);
     color: var(--text-primary);
@@ -2099,7 +2099,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 }
 
 :where(#auth-screen, #reset-password-screen, #sync-error-screen, #onboarding-screen) .btn-primary:not(:where(#auth-btn)).button-hover,
-:is(.btn-ghost, .btn-secondary:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, #onboarding-screen *, .filter-trigger-btn, .text-rose, .text-danger)):is(.button-hover, :active):not(:where(.text-rose, .text-danger, :disabled, [aria-disabled="true"], [aria-busy="true"])) {
+:is(.btn-ghost, .btn-secondary:where(#auth-screen :not(#auth-btn), #reset-password-screen *, #sync-error-screen *, .filter-trigger-btn, .text-rose, .text-danger)):is(.button-hover, :active):not(:where(.text-rose, .text-danger, :disabled, [aria-disabled="true"], [aria-busy="true"])) {
     background: var(--control-hover);
     color: var(--text-primary);
 }
@@ -12112,18 +12112,6 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
     transition: background-color 160ms ease, border-color 160ms ease, transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-@media (hover: hover) and (pointer: fine) {
-    .onboarding-btn-add-wallet:hover {
-        background: rgba(255, 255, 255, 0.1);
-        border-color: rgba(255, 255, 255, 0.2);
-    }
-}
-
-.onboarding-btn-add-wallet:focus-visible {
-    outline: 2px solid #3b82f6;
-    outline-offset: 2px;
-}
-
 .onboarding-btn-add-wallet i {
     width: 14px;
     height: 14px;
@@ -12259,10 +12247,8 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
 
 .onboarding-wallet-delete-btn,
 .onboarding-wallet-edit-btn {
-    background: none;
-    border: none;
-    color: var(--text-faint);
     cursor: pointer;
+    padding: 0;
     width: 44px !important;
     height: 44px !important;
     min-width: 44px !important;
@@ -12271,30 +12257,7 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: color 140ms ease, background-color 140ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
     flex-shrink: 0;
-}
-
-@media (hover: hover) and (pointer: fine) {
-    .onboarding-wallet-delete-btn:hover {
-        color: #ef4444;
-        background: rgba(239, 68, 68, 0.1);
-    }
-
-    .onboarding-wallet-edit-btn:hover {
-        color: #60a5fa;
-        background: rgba(96, 165, 250, 0.1);
-    }
-}
-
-.onboarding-wallet-delete-btn:focus-visible {
-    outline: 2px solid #ef4444;
-    outline-offset: 2px;
-}
-
-.onboarding-wallet-edit-btn:focus-visible {
-    outline: 2px solid #60a5fa;
-    outline-offset: 2px;
 }
 
 .onboarding-wallet-delete-btn i,
@@ -12434,21 +12397,13 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
     height: 36px;
     min-width: 36px;
     min-height: 36px;
+    padding: 0;
     display: flex;
     align-items: center;
     justify-content: center;
     border-radius: var(--radius-button);
-    color: var(--text-faint, #8b949e);
-    background: transparent;
-    border: none;
     cursor: pointer;
     flex-shrink: 0;
-    transition: background-color 140ms ease, color 140ms ease;
-}
-
-.onboarding-modal-close-btn:hover {
-    background: rgba(255, 255, 255, 0.08);
-    color: #ffffff;
 }
 
 .onboarding-modal-body {
@@ -12643,28 +12598,6 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
     min-height: 48px;
     padding: 0 18px;
     font-size: 14px;
-    border-radius: var(--radius-button);
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    color: var(--text-secondary);
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-@media (hover: hover) and (pointer: fine) {
-    .onboarding-btn-back:hover {
-        background: rgba(255, 255, 255, 0.09);
-        border-color: rgba(255, 255, 255, 0.22);
-        color: #ffffff;
-    }
-}
-
-.onboarding-btn-back:focus-visible {
-    outline: 2px solid #3b82f6;
-    outline-offset: 2px;
 }
 
 .onboarding-btn-next {
@@ -12679,12 +12612,6 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
     align-items: center;
     gap: 8px;
     margin-left: auto;
-    transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.onboarding-btn-next:focus-visible {
-    outline: 2px solid #3b82f6;
-    outline-offset: 2px;
 }
 
 /* EUR Germany Showcase Card */
@@ -12712,7 +12639,7 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
         width: 100% !important;
         max-width: 620px;
         min-width: 0;
-        margin: 0 auto;
+        margin: auto;
         gap: 0;
     }
 
@@ -12772,7 +12699,7 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
         width: 100% !important;
         max-width: 1280px !important;
         padding: 0 clamp(16px, 2.5vw, 32px) !important;
-        margin: 0 auto;
+        margin: auto;
         gap: 0;
     }
 
@@ -12786,14 +12713,19 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
         opacity: 1 !important;
     }
 
-    /* Authoritative Left Brand Alignment across all desktop widths (Defect C fix) */
+    /* Equal top and bottom rows keep the card stack on the form's centerline. */
     .onboarding-container .auth-brand-pane.onboarding-preview-pane {
-        display: flex !important;
+        display: grid !important;
+        grid-template-rows: 1fr auto 1fr;
+        row-gap: clamp(18px, 2.2vw, 28px);
         min-width: 0 !important;
         padding: 0 clamp(14px, 2vw, 28px) 0 0 !important;
-        align-items: flex-start !important;
+        align-items: start !important;
         text-align: left !important;
-        justify-content: center;
+    }
+
+    .onboarding-preview-intro {
+        align-self: end;
     }
 
     .onboarding-container .auth-brand-header {
@@ -12816,13 +12748,13 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
 
     .onboarding-container .auth-headline {
         text-align: left !important;
-        margin: 0 0 clamp(18px, 2.2vw, 28px) 0 !important;
+        margin: 0 !important;
         font-size: clamp(1.15rem, 1.35vw, 1.4rem) !important;
         line-height: 1.4 !important;
     }
 
     .onboarding-container .onboarding-wallet-showcase {
-        margin: 0 0 clamp(20px, 2.5vw, 28px) 0 !important;
+        margin: 0 !important;
         margin-left: 0 !important;
         margin-right: auto !important;
         align-self: flex-start !important;
@@ -12838,13 +12770,33 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
 
     .onboarding-form-pane {
         min-width: 0 !important;
+        padding-block: 0;
     }
 
     .onboarding-card {
+        display: flex;
+        flex-direction: column;
+        block-size: clamp(540px, calc(100dvh - 64px), 720px);
         padding: clamp(28px, 2.8vw, 36px) clamp(22px, 2.4vw, 32px) !important;
         min-width: 0 !important;
         width: 100% !important;
         box-sizing: border-box !important;
+    }
+    .onboarding-card-header,
+    .onboarding-actions {
+        flex: 0 0 auto;
+    }
+
+    .onboarding-title-row .auth-desc {
+        min-block-size: 2lh;
+    }
+
+    .onboarding-step-view {
+        flex: 1 1 auto;
+        min-block-size: 0;
+        overflow-y: auto;
+        overscroll-behavior-y: contain;
+        scrollbar-gutter: stable;
     }
 }
 
@@ -14049,4 +14001,41 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
     .wallets-count-badge { white-space: nowrap; }
     .wallets-kpi-sub { flex-wrap: wrap; gap: 4px 8px; }
     .dash-legend-name { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* Native select pickers use the same materials and corners as their controls. */
+@supports (appearance: base-select) and selector(::picker(select)) {
+    select:not([multiple], [size]:not([size="1"])) {
+        appearance: base-select;
+        border-radius: var(--radius-button) !important;
+        background-image: none;
+    }
+
+    select:not([multiple], [size]:not([size="1"]))::picker(select) {
+        appearance: base-select;
+        margin-block: 4px;
+        border: 1px solid var(--control-border);
+        border-radius: var(--radius-button);
+        padding: 4px;
+        background: var(--bg-card);
+        color: var(--text-main);
+        box-shadow: var(--shadow-xs);
+    }
+
+    select:not([multiple], [size]:not([size="1"]))::picker-icon {
+        color: var(--text-muted);
+    }
+
+    select:not([multiple], [size]:not([size="1"])) option {
+        padding: 0.55em 0.7em;
+        border-radius: max(4px, calc(var(--radius-button) - 4px));
+    }
+
+    select:not([multiple], [size]:not([size="1"])) option:checked {
+        background: var(--control-selected);
+    }
+
+    select:not([multiple], [size]:not([size="1"])) option:is(:hover, :focus-visible) {
+        background: var(--control-hover);
+    }
 }

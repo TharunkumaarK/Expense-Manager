@@ -700,12 +700,12 @@
                                            data-wallet-id="${escapedId}"
                                            value="${Number(w.balance) || ''}">
                                 </div>
-                                <button type="button" class="onboarding-wallet-edit-btn" title="Customize account"
+                                <button type="button" class="btn btn-secondary onboarding-wallet-edit-btn" title="Customize account"
                                         data-wallet-id="${escapedId}">
                                     <i data-lucide="pencil"></i>
                                 </button>
                                 ${walletsForCountry.length > 1 ? `
-                                    <button type="button" class="onboarding-wallet-delete-btn" title="Remove account"
+                                    <button type="button" class="btn btn-secondary onboarding-wallet-delete-btn" title="Remove account"
                                             data-wallet-id="${escapedId}">
                                         <i data-lucide="trash-2"></i>
                                     </button>

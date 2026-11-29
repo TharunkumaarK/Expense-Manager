@@ -15,6 +15,9 @@ function getTransactionUtcDay(date) {
     if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== date) return NaN;
     return midnight / 86_400_000;
 }
+if (typeof EXPENSE_DEPLOYMENT === 'undefined' && typeof globalThis !== 'undefined') {
+    globalThis.getTransactionUtcDay = getTransactionUtcDay;
+}
 
 class WalletManager {
 
@@ -195,6 +198,11 @@ class WalletManager {
 
     // Add a standard expense (debit)
     addExpense(walletId, categoryId, amount, note, date = getLocalDateString()) {
+        if (!date || !Number.isFinite(getTransactionUtcDay(date))) {
+            console.warn('[WalletManager] Invalid calendar date for expense.');
+            return false;
+        }
+
         const monthKey = (date || '').slice(0, 7);
         if (this.isMonthClosed(monthKey)) {
             console.warn(`[WalletManager] Month ${monthKey} is closed. Cannot add expense.`);
@@ -252,6 +260,11 @@ class WalletManager {
 
     // Add income (credit)
     addIncome(walletId, amount, note, date = getLocalDateString()) {
+        if (!date || !Number.isFinite(getTransactionUtcDay(date))) {
+            console.warn('[WalletManager] Invalid calendar date for income.');
+            return false;
+        }
+
         const monthKey = (date || '').slice(0, 7);
         if (this.isMonthClosed(monthKey)) {
             console.warn(`[WalletManager] Month ${monthKey} is closed. Cannot add income.`);
@@ -451,6 +464,11 @@ class WalletManager {
 
     // Transfer between wallets (same currency)
     transfer(sourceId, destId, amount, note, date = getLocalDateString()) {
+        if (!date || !Number.isFinite(getTransactionUtcDay(date))) {
+            console.warn('[WalletManager] Invalid calendar date for transfer.');
+            return false;
+        }
+
         const monthKey = (date || '').slice(0, 7);
         if (this.isMonthClosed(monthKey)) {
             console.warn(`[WalletManager] Month ${monthKey} is closed. Cannot create transfer.`);
@@ -512,6 +530,11 @@ class WalletManager {
 
     // Remittance (cross currency international money transfer)
     remittance(sourceId, destId, sourceAmount, destAmount, note, date = getLocalDateString()) {
+        if (!date || !Number.isFinite(getTransactionUtcDay(date))) {
+            console.warn('[WalletManager] Invalid calendar date for remittance.');
+            return false;
+        }
+
         const monthKey = (date || '').slice(0, 7);
         if (this.isMonthClosed(monthKey)) {
             console.warn(`[WalletManager] Month ${monthKey} is closed. Cannot create remittance.`);
@@ -832,10 +855,10 @@ class WalletManager {
             return false;
         }
 
-        // Validate date format
+        // Validate calendar date
         const targetDate = updatedData.date || tx.date;
-        if (targetDate && !/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
-            console.warn('[WalletManager] Invalid date format.');
+        if (targetDate && !Number.isFinite(getTransactionUtcDay(targetDate))) {
+            console.warn('[WalletManager] Invalid calendar date.');
             return false;
         }
 
@@ -969,12 +992,7 @@ class WalletManager {
         const preCommitHistory = storage.state.history ? JSON.parse(JSON.stringify(storage.state.history)) : null;
         const preCommitLoanConfig = storage.state.loanConfig ? JSON.parse(JSON.stringify(storage.state.loanConfig)) : null;
 
-        const isLoanPayment = Boolean(
-            tx.isLoanPayment ||
-            tx.subType === 'loan_emi' ||
-            tx.categoryId === 'in-loan' ||
-            (typeof tx.note === 'string' && /Loan EMI/i.test(tx.note))
-        );
+        const isLoanPayment = Boolean(tx.isLoanPayment === true || tx.subType === 'loan_emi');
 
         try {
             affectedWalletIds.forEach(wId => {
@@ -985,9 +1003,15 @@ class WalletManager {
             if (isLoanPayment && storage.state.loanConfig && typeof updatedData.amount !== 'undefined') {
                 const oldAmt = Number(tx.amount) || 0;
                 const newAmt = Number(prospectiveTx.amount) || 0;
-                const diff = newAmt - oldAmt;
                 const oldPrincipal = Number(storage.state.loanConfig.principalLeft) || 0;
-                storage.state.loanConfig.principalLeft = Math.max(0, oldPrincipal - diff);
+                const totalPrinc = Number(storage.state.loanConfig.totalPrincipal) || Infinity;
+                const priorReduction = (typeof tx.principalReduction === 'number')
+                    ? tx.principalReduction
+                    : Math.min(totalPrinc - oldPrincipal, oldAmt);
+                const preTxPrincipal = Math.min(totalPrinc, oldPrincipal + priorReduction);
+                const newReduction = Math.min(preTxPrincipal, newAmt);
+                prospectiveTx.principalReduction = newReduction;
+                storage.state.loanConfig.principalLeft = Math.max(0, preTxPrincipal - newAmt);
                 if (storage.state.preferences?.loanTracking) {
                     storage.state.preferences.loanTracking.principalLeft = storage.state.loanConfig.principalLeft;
                 }
@@ -1094,12 +1118,7 @@ class WalletManager {
         const preCommitHistory = storage.state.history ? JSON.parse(JSON.stringify(storage.state.history)) : null;
         const preCommitLoanConfig = storage.state.loanConfig ? JSON.parse(JSON.stringify(storage.state.loanConfig)) : null;
 
-        const isLoanPayment = Boolean(
-            tx.isLoanPayment ||
-            tx.subType === 'loan_emi' ||
-            tx.categoryId === 'in-loan' ||
-            (typeof tx.note === 'string' && /Loan EMI/i.test(tx.note))
-        );
+        const isLoanPayment = Boolean(tx.isLoanPayment === true || tx.subType === 'loan_emi');
 
         try {
             affectedWalletIds.forEach(wId => {
@@ -1112,7 +1131,10 @@ class WalletManager {
                 storage.state.loanConfig.duesPaid = Math.max(0, oldDues - 1);
                 const oldPrincipal = Number(storage.state.loanConfig.principalLeft) || 0;
                 const totalPrinc = Number(storage.state.loanConfig.totalPrincipal) || Infinity;
-                storage.state.loanConfig.principalLeft = Math.min(totalPrinc, oldPrincipal + Number(tx.amount || 0));
+                const reduction = (typeof tx.principalReduction === 'number')
+                    ? tx.principalReduction
+                    : Math.min(totalPrinc - oldPrincipal, Number(tx.amount || 0));
+                storage.state.loanConfig.principalLeft = Math.min(totalPrinc, oldPrincipal + reduction);
                 if (storage.state.preferences?.loanTracking) {
                     storage.state.preferences.loanTracking.duesPaid = storage.state.loanConfig.duesPaid;
                     storage.state.preferences.loanTracking.principalLeft = storage.state.loanConfig.principalLeft;
