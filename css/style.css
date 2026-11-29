@@ -1998,7 +1998,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     opacity: 0.72;
 }
 
-.btn svg {
+.btn :is(svg, i) {
     width: 16px;
     height: 16px;
     flex-shrink: 0;
@@ -2007,15 +2007,17 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 .btn-sm {
     height: var(--control-height-compact);
     min-height: var(--control-height-compact);
-    padding-inline: var(--space-3);
+    padding: 0 var(--space-3);
     gap: 6px;
     font-size: 0.78rem;
+    line-height: 1.2;
     box-sizing: border-box;
 }
 
-.btn-sm svg {
+.btn-sm :is(svg, i) {
     width: 14px;
     height: 14px;
+    flex-shrink: 0;
 }
 
 :where(.btn-primary, .btn-secondary) { position: relative; }
@@ -5781,6 +5783,12 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
         box-sizing: border-box !important;
     }
 
+    .budgets-toolbar-actions .btn :is(i, svg) {
+        width: 14px !important;
+        height: 14px !important;
+        flex-shrink: 0 !important;
+    }
+
     /* Reports Toolbar Mobile Breakpoint */
     .reports-toolbar-card {
         flex-direction: column !important;
@@ -5854,7 +5862,8 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
         }
     }
 
-    .reports-actions-group .btn {
+    .reports-actions-group .btn,
+    .ledger-quick-actions .btn {
         width: 100% !important;
         height: 36px !important;
         min-height: 36px !important;
@@ -5863,6 +5872,13 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
         font-size: 0.78rem !important;
         white-space: nowrap !important;
         box-sizing: border-box !important;
+    }
+
+    .reports-actions-group .btn :is(i, svg),
+    .ledger-quick-actions .btn :is(i, svg) {
+        width: 14px !important;
+        height: 14px !important;
+        flex-shrink: 0 !important;
     }
 
     .reports-analytics-grid {
@@ -6059,13 +6075,14 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
     }
 
     /* General Button Touch Targets & Spacing */
-    .btn:not(.global-privacy-btn):not(#main-fab):not(.modal-overlay .btn):not(.bottom-sheet .btn):not(.wallet-config-modal .btn):not(.action-selector-card .btn):not(.category-manage-sheet .btn):not(.btn-large):not(.btn-primary:not(.btn-sm):not(.budgets-toolbar-actions .btn):not(.reports-actions-group .btn):not(.ledger-quick-actions .btn):not(.header-action-btn)) {
+    .btn:not(.global-privacy-btn):not(#main-fab):not(.modal-overlay .btn):not(.bottom-sheet .btn):not(.wallet-config-modal .btn):not(.action-selector-card .btn):not(.category-manage-sheet .btn):not(.btn-large):not(.btn-sm):not(.budgets-toolbar-actions .btn):not(.reports-actions-group .btn):not(.ledger-quick-actions .btn):not(.wallets-toolbar-actions .btn):not(.header-action-btn):not(.view-header-actions .btn) {
         min-height: 38px;
         padding: 7px 12px;
         font-size: 0.80rem;
     }
 
     .btn-sm {
+        height: 34px;
         min-height: 34px;
         padding: 5px 10px;
         font-size: 0.76rem;
@@ -6077,7 +6094,7 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
     .category-manage-sheet .btn,
     .action-selector-card .btn,
     .btn-large,
-    .btn-primary:not(.btn-sm):not(.budgets-toolbar-actions .btn):not(.reports-actions-group .btn):not(.ledger-quick-actions .btn):not(.header-action-btn) {
+    .btn-primary:not(.btn-sm):not(.budgets-toolbar-actions .btn):not(.reports-actions-group .btn):not(.ledger-quick-actions .btn):not(.wallets-toolbar-actions .btn):not(.header-action-btn):not(.view-header-actions .btn) {
         min-height: var(--control-touch-height) !important;
         height: auto !important;
         padding: 10px 16px !important;
@@ -9533,8 +9550,7 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
     box-sizing: border-box;
 }
 
-.budgets-toolbar-actions .btn i,
-.budgets-toolbar-actions .btn svg {
+.budgets-toolbar-actions .btn :is(i, svg) {
     width: 14px;
     height: 14px;
     flex-shrink: 0;
