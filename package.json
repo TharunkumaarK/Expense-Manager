@@ -6,7 +6,14 @@
   },
   "scripts": {
     "build": "bash scripts/build.sh",
-    "test:deployment": "node --test scripts/test-deployment.mjs"
+    "test:deployment": "node --test scripts/test-deployment.mjs",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui",
+    "test:e2e:report": "playwright show-report",
+    "test:integration": "node scripts/run-live-integration.mjs",
+    "qa:financial": "node scripts/run-financial-qa.mjs",
+    "qa": "npm run qa:financial && npm run test:e2e",
+    "qa:release": "node scripts/run-qa-release.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.119.2",
@@ -14,6 +21,7 @@
     "lucide": "1.80.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.59.1",
     "esbuild": "0.28.2"
   }
 }

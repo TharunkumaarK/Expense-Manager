@@ -1,10 +1,27 @@
 fonts/
 
-# Agent skills and skill lockfiles
-.agents/skills/
-skills/
-skills-lock.json
-**/skills/
+# Agent skills and skill lockfiles (ignore third-party installs, track project workflows)
+/skills/
+/data/skills/
+/skills-lock.json
+.agents/skills/*
+!.agents/skills/bug-investigation/
+!.agents/skills/bug-investigation/**
+!.agents/skills/regression-testing/
+!.agents/skills/regression-testing/**
+!.agents/skills/financial-integrity-verification/
+!.agents/skills/financial-integrity-verification/**
+!.agents/skills/release-readiness-verification/
+!.agents/skills/release-readiness-verification/**
+
+# Playwright & QA generated artifacts
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/.qa-reports/
+.env
+.env.*
 
 # Agent harnesses and IDE integration directories
 .adal/
