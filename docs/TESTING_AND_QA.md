@@ -20,11 +20,11 @@ Expense Manager separates automated verification into three distinct layers so f
 - **Core Financial, Mock Contract & Integrity Suites** (integrated into `npm run qa:financial`):
   - `tests/unit/supabase-mock-contract.test.mjs` (verifies PostgREST PATCH 0-row `200 []`, absent `revision` non-coercion, JWT user isolation, refresh token binding, and resend routes)
   - `scratch/test_final_release_targeted_integrity.js` (101 assertions: F01–F06, 11-step ledger lifecycle)
-  - `scratch/test_phase5_final_hotfix.js` (203 assertions: sync concurrency, note fingerprint, queue drain)
+  - `scratch/test_phase5_final_hotfix.js` (sync concurrency, confirmed snapshots, and note fingerprints)
   - `scratch/test_budgets_pass4.js`, `scratch/test_wallets_pass5.js`, `scratch/test_wallet_rename_cascading.js`
   - `scratch/test_loan_tracker_logging.js`, `scratch/test_loan_configurable_percentage.js`, `scratch/test_loan_deletion_and_tenure.js`, `scratch/test_loan_region_settings.js`
   - `scratch/test_phase1_final_corrections.js`, `scratch/test_ux_simplification_phase1.js`
-  - `scratch/test_phase5_financial_engine.py` (static architecture checks; CDP part skips cleanly when `/opt/google/chrome/google-chrome` is absent)
+  - `scratch/test_phase5_financial_engine.py` (static architecture checks and a synthetic legacy ledger in local Chrome, when available)
 - **Legacy Scratch Script Triage (Task J Audit):**
 
 | Script | Observation on Phase 2A `test` HEAD | Root Cause | Disposition |

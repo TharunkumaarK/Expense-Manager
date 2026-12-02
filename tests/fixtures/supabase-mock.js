@@ -53,7 +53,8 @@ export function createMockSupabaseBackend({
     password = 'TestPassword123!',
     userId = '11111111-1111-4111-8111-111111111111',
     initialCloudState = null,
-    requireEmailConfirmationOnSignup = true
+    requireEmailConfirmationOnSignup = true,
+    realtime = false
 } = {}) {
     const users = new Map();
     const refreshTokens = new Map();
@@ -75,6 +76,7 @@ export function createMockSupabaseBackend({
         });
     }
 
+    const subscribers = new Set();
     let refreshCounter = 1;
 
     function issueSession(user) {
@@ -126,6 +128,19 @@ export function createMockSupabaseBackend({
                 state: JSON.parse(JSON.stringify(state)),
                 updated_at: new Date().toISOString()
             });
+        },
+
+        emitRealtime(uid, state, type = 'UPDATE') {
+            for (const { ws, topic, joinRef, filter, owner } of subscribers) {
+                if (uid !== owner || filter !== `user_id=eq.${uid}`) continue;
+                ws.send(JSON.stringify([joinRef, null, topic, 'postgres_changes', {
+                    ids: [1],
+                    data: {
+                        type, schema: 'public', table: 'app_state', columns: [],
+                        record: { user_id: uid, state }, commit_timestamp: new Date().toISOString()
+                    }
+                }]));
+            }
         },
 
         getCloudState(uid = userId) {
@@ -389,6 +404,7 @@ export function createMockSupabaseBackend({
                 const returnRep = (normHeaders.prefer || '').includes('return=representation');
 
                 if (method === 'GET') {
+                    await backend.beforeStateRead?.(actingUserId);
                     // Simulate RLS filter: only rows where row.user_id === actingUserId are visible
                     const matchingRows = [];
                     for (const row of appStateRows.values()) {
@@ -453,6 +469,7 @@ export function createMockSupabaseBackend({
                         updated_at: row.updated_at || new Date().toISOString()
                     };
                     appStateRows.set(uid, saved);
+                    backend.emitRealtime(uid, saved.state, 'INSERT');
                     if (returnRep) {
                         return {
                             status: 201,
@@ -465,19 +482,19 @@ export function createMockSupabaseBackend({
 
                 if (method === 'PATCH') {
                     const expectedRevFilter = url.searchParams.get('state->>revision');
+                    const updatedAtFilter = url.searchParams.get('updated_at');
                     const matched = [];
                     for (const row of appStateRows.values()) {
                         // Ownership RLS enforcement
                         if (row.user_id !== actingUserId) continue;
                         if (requestedUid && row.user_id !== requestedUid) continue;
-                        // Strict JSON filter: absent revision NEVER coerces to 1
-                        if (expectedRevFilter?.startsWith('eq.')) {
-                            const expectedRevStr = expectedRevFilter.slice(3);
-                            const actualRev = row.state?.revision;
-                            if (actualRev === undefined || actualRev === null || String(actualRev) !== expectedRevStr || backend.conditionalWriteMismatch) {
-                                continue;
-                            }
-                        }
+                        if (backend.conditionalWriteMismatch) continue;
+                        const actualRev = row.state?.revision ?? null;
+                        // PostgREST JSON text extraction returns SQL NULL for missing or null properties.
+                        if (expectedRevFilter?.startsWith('eq.') &&
+                            (actualRev === null || String(actualRev) !== expectedRevFilter.slice(3))) continue;
+                        if (expectedRevFilter === 'is.null' && actualRev !== null) continue;
+                        if (updatedAtFilter?.startsWith('eq.') && row.updated_at !== updatedAtFilter.slice(3)) continue;
                         matched.push(row);
                     }
 
@@ -509,6 +526,8 @@ export function createMockSupabaseBackend({
                         updated_at: body.updated_at || new Date().toISOString()
                     };
                     appStateRows.set(existing.user_id, updated);
+                    backend.emitRealtime(existing.user_id, updated.state);
+                    await backend.afterStateWrite?.(updated);
 
                     if (returnRep) {
                         return {
@@ -550,7 +569,31 @@ export function createMockSupabaseBackend({
         async install(target) {
             if (typeof target.routeWebSocket === 'function') {
                 await target.routeWebSocket(`${DEV_SUPABASE_URL.replace(/^https:/, 'wss:')}/**`, ws => {
-                    ws.close();
+                    if (!realtime) {
+                        ws.close();
+                        return;
+                    }
+                    let subscription;
+                    ws.onMessage(message => {
+                        const [joinRef, ref, topic, event, payload] = JSON.parse(message);
+                        const response = {};
+                        if (event === 'phx_join') {
+                            const binding = payload.config?.postgres_changes?.[0];
+                            const auth = parseBearerUser(`Bearer ${payload.access_token}`);
+                            if (binding && auth && !auth.expired) {
+                                if (subscription) subscribers.delete(subscription);
+                                subscription = { ws, owner: auth.userId, topic, joinRef, filter: binding.filter };
+                                subscribers.add(subscription);
+                                response.postgres_changes = [{ ...binding, id: 1 }];
+                            }
+                        } else if (event === 'phx_leave') {
+                            subscribers.delete(subscription);
+                        } else if (event !== 'heartbeat') {
+                            return;
+                        }
+                        ws.send(JSON.stringify([joinRef, ref, topic, 'phx_reply', { status: 'ok', response }]));
+                    });
+                    ws.onClose(() => subscribers.delete(subscription));
                 });
             }
 

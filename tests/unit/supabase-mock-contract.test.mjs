@@ -72,6 +72,23 @@ assertTest('Supabase mock contract: conditional PATCH success, 0-row array respo
     assert.equal(zeroRowsMissingRev.status, 200);
     assert.deepEqual(zeroRowsMissingRev.data, []);
 
+    const legacy = backend.appStateRows.get(USER_A);
+    const conditionalLegacyPatch = updatedAt => clientA.from('app_state')
+        .update({ state: { revision: 2, wallets: {}, transactions: [] } })
+        .eq('user_id', USER_A)
+        .is('state->>revision', null)
+        .eq('updated_at', updatedAt)
+        .select('user_id, state, updated_at');
+
+    const wrongLegacyBase = await conditionalLegacyPatch('2000-01-01T00:00:00.000Z');
+    assert.equal(wrongLegacyBase.error, null);
+    assert.deepEqual(wrongLegacyBase.data, []);
+    const migratedLegacy = await conditionalLegacyPatch(legacy.updated_at);
+    assert.equal(migratedLegacy.error, null);
+    assert.equal(migratedLegacy.data[0].state.revision, 2);
+    const staleLegacy = await conditionalLegacyPatch(legacy.updated_at);
+    assert.deepEqual(staleLegacy.data, []);
+
     // Now set revision: 4 and verify mismatched revision returns [] while matching revision updates
     backend.setCloudState(USER_A, { revision: 4, wallets: {}, transactions: [] });
     const zeroRowsMismatch = await clientA

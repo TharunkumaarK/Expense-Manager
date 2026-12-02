@@ -119,6 +119,7 @@ const defaultState = {
 class StorageManager {
     constructor() {
         this.currentUserId = null;
+        this._accountGeneration = 0;
         this.initialSyncDone = false;
         this.accountStatus = 'UNRESOLVED';
         this.cloudSyncStatus = 'IDLE';
@@ -134,7 +135,6 @@ class StorageManager {
         this.activeConflict = null;
         this.syncChannel = null;
         this._inExclusiveTransaction = false;
-        this._isSyncWorkerRunning = false;
         this._lastReloadError = null;
         this.initSyncChannel();
     }
@@ -176,7 +176,7 @@ class StorageManager {
     /**
      * Durably persist server-confirmed cloud revision per authenticated account.
      */
-    _persistConfirmedCloudRevision(rev, fingerprint = null, persistedFingerprint = null) {
+    _persistConfirmedCloudRevision(rev, fingerprint = null, persistedFingerprint = null, receipt = null) {
         this.lastConfirmedCloudRevision = Number(rev) || 0;
         this.confirmedInSession = Boolean(this.currentUserId && this.lastConfirmedCloudRevision > 0);
         this.lastConfirmedCloudAt = this.confirmedInSession ? new Date().toISOString() : null;
@@ -188,7 +188,8 @@ class StorageManager {
                     lastConfirmedCloudRevision: this.lastConfirmedCloudRevision,
                     lastConfirmedFingerprint: this.lastConfirmedCloudFingerprint,
                     lastConfirmedPersistedFingerprint: this.lastConfirmedCloudPersistedFingerprint,
-                    lastConfirmedAt: this.lastConfirmedCloudAt
+                    lastConfirmedAt: this.lastConfirmedCloudAt,
+                    receipt
                 }));
             } catch (e) { }
         }
@@ -275,6 +276,7 @@ class StorageManager {
             return false;
         }
 
+        this._lastStoredState = raw;
         this.state = parsed;
         if (typeof this.state.revision !== 'number') {
             this.state.revision = 1;
@@ -284,10 +286,20 @@ class StorageManager {
         return { ok: true, state: parsed };
     }
 
+    _reloadForCloudSync() {
+        if (this.migrationError || this.state._haltedMigration) return false;
+        const raw = localStorage.getItem(this.getActiveStorageKey());
+        if (!raw) return raw === this._lastStoredState && !this.activeConflict;
+        if (raw === this._lastStoredState && this._localLineage().kind !== 'ambiguous') return true;
+        this.state = this.loadData();
+        this.isFirstLoad = false;
+        return !this.migrationError;
+    }
+
     /**
-     * Direct synchronous write to localStorage without triggering recursion or external locks.
+     * Persist the mutation and its provenance in one localStorage write.
      */
-    _saveDataDirect() {
+    _saveDataDirect({ previous, requireReview = false } = {}) {
         if (this.state._haltedMigration || this.migrationError) {
             console.warn('[Storage] _saveDataDirect blocked because migration is in halted safety state.');
             return false;
@@ -298,7 +310,14 @@ class StorageManager {
                 this.state.inTotalBudget = this.state.budgets.IN?.monthlyTotal || 0;
             }
             if (typeof localStorage !== 'undefined') {
-                localStorage.setItem(this.getActiveStorageKey(), JSON.stringify(this.state));
+                const key = this.getActiveStorageKey();
+                const persisted = localStorage.getItem(key);
+                if (persisted !== this._lastStoredState) return false;
+                const previousState = previous || (persisted && JSON.parse(persisted));
+                this._markLocalMutation(this._localLineage(previousState), requireReview);
+                const payload = JSON.stringify(this.state);
+                localStorage.setItem(key, payload);
+                this._lastStoredState = payload;
             }
             return true;
         } catch (e) {
@@ -319,8 +338,12 @@ class StorageManager {
      */
     async runExclusive(mutationFn, options = {}) {
         const lockName = this.getLockScopeName();
+        const generation = this._accountGeneration;
+        const accountChanged = () => generation !== this._accountGeneration;
+        const obsolete = { success: false, code: 'ACCOUNT_CHANGED', error: 'The active account changed.' };
 
         const pipeline = async () => {
+            if (accountChanged()) return obsolete;
             // 1. Reload latest authoritative local state and fail-closed if corrupted or missing
             const reloadOk = this.reloadAuthoritativeLocalState(options);
             if (!reloadOk) {
@@ -359,12 +382,14 @@ class StorageManager {
                 // 3. Execute proposed mutation in-memory
                 result = await mutationFn(this.state);
             } catch (err) {
+                if (accountChanged()) return obsolete;
                 // Atomic rollback on exception
                 rollbackState();
                 this._inExclusiveTransaction = false;
                 throw err;
             }
 
+            if (accountChanged()) return obsolete;
             if (result === false || (result && typeof result === 'object' && result.success === false)) {
                 // Atomic rollback on failure result
                 rollbackState();
@@ -391,7 +416,7 @@ class StorageManager {
             this._inExclusiveTransaction = false;
 
             // 5. Persist to local storage exactly once
-            const saved = this._saveDataDirect();
+            const saved = this._saveDataDirect({ previous: preMutationSnapshot, requireReview: options.skipCloudSync });
             if (!saved) {
                 rollbackState();
                 throw new Error("Local persistence failed (storage quota or access error).");
@@ -411,7 +436,7 @@ class StorageManager {
             if (!options.skipCloudSync) {
                 const hasSession = typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id;
                 if (hasSession && this.initialSyncDone) {
-                    this.enqueueCloudSync(this.state.revision);
+                    this.enqueueCloudSync();
                 } else if (!hasSession) {
                     this.cloudSyncStatus = 'LOCAL_SAVED';
                     this.notifySyncStatus();
@@ -437,104 +462,41 @@ class StorageManager {
         }
     }
 
-    /**
-     * Enqueue a pending state revision into the serialized cloud sync queue.
-     * Guarantees monotonic, ordered, non-overlapping cloud pushes.
-     * @param {number} targetRevision
-     */
-    enqueueCloudSync(targetRevision, { retry = false } = {}) {
-        if (typeof supabaseClient === 'undefined' || !supabaseClient.session?.user?.id) {
-            this.cloudSyncStatus = 'LOCAL_SAVED';
-            this.notifySyncStatus();
+    enqueueCloudSync() {
+        if (!this.currentUserId || this.activeConflict ||
+            !this.state.preferences?.onboardingCompleted ||
+            ['NEW_USER', 'ONBOARDING_INCOMPLETE', 'PENDING_CLOUD_SYNC', 'SYNC_FAILED'].includes(this.accountStatus)) return;
+        if (this.cloudSyncStatus === 'FAILED') {
+            void this.refreshFromCloud();
             return;
-        }
-        if (this.cloudSyncStatus === 'CONFLICT') {
-            console.warn('[Sync] Queue halted: active conflict detected.');
-            return;
-        }
-        const userId = supabaseClient.session.user.id;
-        if (typeof localStorage !== 'undefined') {
-            try {
-                localStorage.setItem(`${this.getActiveStorageKey()}_pending_sync`, JSON.stringify({
-                    userId,
-                    targetRevision: Number(targetRevision) || this.state.revision,
-                    timestamp: Date.now()
-                }));
-            } catch (e) { }
         }
         this.cloudSyncStatus = 'SYNC_PENDING';
         this.notifySyncStatus();
-        this._drainSyncQueue({ retry });
+        this._drainSyncQueue();
     }
 
-    /**
-     * Drain the cloud synchronization queue sequentially.
-     * Ensures only one in-flight push occurs per client and revisions advance monotonically.
-     */
-    async _drainSyncQueue({ retry = false } = {}) {
-        if (this._isSyncWorkerRunning) return;
-        if (typeof supabaseClient === 'undefined' || !supabaseClient.session?.user?.id) return;
-        if (this.cloudSyncStatus === 'CONFLICT') return;
-
-        const workerUserId = supabaseClient.session.user.id;
-        this._isSyncWorkerRunning = true;
-        try {
-            while (supabaseClient.session?.user?.id === workerUserId) {
-                if (this.cloudSyncStatus === 'CONFLICT') break;
-
-                // Account isolation guard: ensure active session matches StorageManager authenticated context
-                const sessionUserId = supabaseClient.session.user.id;
-                if (this.currentUserId && this.currentUserId !== sessionUserId) {
-                    console.warn('[Sync Queue] Session user does not match authenticated StorageManager context. Halting worker.');
-                    break;
+    _drainSyncQueue() {
+        if (this._syncWorker) return this._syncWorker;
+        const isCurrent = this._accountGuard();
+        const run = async () => {
+            while (isCurrent() && !this.activeConflict) {
+                const lineage = this._localLineage();
+                if (lineage.kind !== 'pending') break;
+                if (!this._pendingBase(lineage)) {
+                    await this.syncFromSupabase();
+                    if (!isCurrent() || !this._pendingBase(this._localLineage())) break;
                 }
-                if (!this.currentUserId) {
-                    this.currentUserId = sessionUserId;
-                }
-
-                const targetRev = Number(this.state.revision) || 1;
-                const currentConfirmed = Number(this.lastConfirmedCloudRevision) || 0;
-                const currentFingerprint = this.computeFinancialFingerprint(this.state);
-                const currentPersistedFingerprint = this.computePersistedStateFingerprint(this.state);
-
-                // Only confirm if revision AND fingerprints match verified server state
-                const isPersistedMatch = !this.lastConfirmedCloudPersistedFingerprint || this.lastConfirmedCloudPersistedFingerprint === currentPersistedFingerprint;
-                if (!retry && currentConfirmed >= targetRev && isPersistedMatch && this.lastConfirmedCloudFingerprint === currentFingerprint) {
-                    this.cloudSyncStatus = 'CONFIRMED';
-                    if (typeof localStorage !== 'undefined') {
-                        localStorage.removeItem(`${this.getActiveStorageKey()}_pending_sync`);
-                    }
-                    this.notifySyncStatus();
-                    break;
-                }
-
-                this.cloudSyncStatus = 'SYNCING';
-                this.notifySyncStatus();
-
-                retry = false;
-                const pushOk = await this.pushToSupabase();
-                if (this.currentUserId !== workerUserId) break;
-                if (pushOk) {
-                    const freshTargetRev = Number(this.state.revision) || 1;
-                    const freshConfirmed = Number(this.lastConfirmedCloudRevision) || 0;
-                    const freshFingerprint = this.computeFinancialFingerprint(this.state);
-                    const freshPersistedFingerprint = this.computePersistedStateFingerprint(this.state);
-                    const isFreshPersistedMatch = !this.lastConfirmedCloudPersistedFingerprint || this.lastConfirmedCloudPersistedFingerprint === freshPersistedFingerprint;
-                    if (freshConfirmed >= freshTargetRev && isFreshPersistedMatch && this.lastConfirmedCloudFingerprint === freshFingerprint) {
-                        this.cloudSyncStatus = 'CONFIRMED';
-                        if (typeof localStorage !== 'undefined') {
-                            localStorage.removeItem(`${this.getActiveStorageKey()}_pending_sync`);
-                        }
-                        this.notifySyncStatus();
-                        break;
-                    }
-                } else {
-                    break;
-                }
+                if (!await this.pushToSupabase() || this.cloudSyncStatus !== 'SYNC_PENDING') break;
             }
-        } finally {
-            if (!this.currentUserId || this.currentUserId === workerUserId) this._isSyncWorkerRunning = false;
-        }
+        };
+        const worker = run();
+        this._syncWorker = worker;
+        const release = () => {
+            if (this._syncWorker !== worker) return;
+            this._syncWorker = null;
+        };
+        worker.then(release, release);
+        return worker;
     }
 
     /**
@@ -679,13 +641,7 @@ class StorageManager {
      * Routes retries strictly through the serialized cloud queue coordinator.
      */
     onNetworkOnline() {
-        if (this.cloudSyncStatus === 'CONFLICT') return;
-        console.log('[StorageManager] Network online detected. Attempting pending cloud synchronization...');
-        this.cloudSyncStatus = 'SYNCING';
-        this.notifySyncStatus();
-        if (this.initialSyncDone && typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id) {
-            this.enqueueCloudSync(this.state.revision);
-        }
+        return this.refreshFromCloud();
     }
 
     /**
@@ -732,144 +688,67 @@ class StorageManager {
      * Resolve a detected cloud concurrency conflict according to the chosen strategy.
      * @param {'overwrite_cloud' | 'accept_cloud' | 'merge_nonconflicting'} strategy
      */
-    async resolveConflict(strategy) {
-        if (!this.activeConflict && typeof localStorage !== 'undefined') {
-            const raw = localStorage.getItem(`${this.getActiveStorageKey()}_conflict_stash`);
-            if (raw) {
-                try { this.activeConflict = JSON.parse(raw); } catch (e) { }
-            }
+    resolveConflict(strategy) {
+        if (!['accept_cloud', 'overwrite_cloud'].includes(strategy)) {
+            return Promise.resolve({ success: false, error: 'Select which snapshot to keep.' });
         }
-        if (!this.activeConflict) {
-            return { success: false, error: 'No active conflict record found.' };
-        }
+        const reviewed = this.activeConflict;
+        if (!reviewed) return Promise.resolve({ success: false, error: 'No active conflict record found.' });
 
-        if (strategy === 'overwrite_cloud') {
-            console.log('[StorageManager] Overwriting cloud with local state.');
-            // 1. Create durable backup of the remote state before overwriting
-            const remoteBackupKey = `${this.getActiveStorageKey()}_remote_backup_${Date.now()}`;
-            if (typeof localStorage !== 'undefined') {
-                try {
-                    localStorage.setItem(remoteBackupKey, JSON.stringify(this.activeConflict.remoteState));
-                    if (!localStorage.getItem(remoteBackupKey)) {
-                        return { success: false, error: 'Failed to verify durable remote backup before overwriting cloud.' };
+        return this._runCloudOperation(async (isCurrent) => {
+            const failure = error => ({ success: false, conflict: true, error });
+            try {
+                const userId = this.currentUserId;
+                const { data, error } = await this._fetchCloudRow(userId);
+                if (!isCurrent()) return failure('The active account changed.');
+                const remote = !error && data && data.user_id === userId && this._describeRemote(data.state);
+                if (!remote) return failure('Could not verify the latest cloud records.');
+
+                remote.base.updatedAt = data.updated_at;
+                const prepared = await this._withLocalSyncLock(isCurrent, () => {
+                    if (!this._reloadForCloudSync() || this.activeConflict !== reviewed) {
+                        return failure('The conflict changed during review.');
                     }
-                } catch (e) {
-                    return { success: false, error: `Remote backup failed: ${e.message}` };
-                }
-            }
+                    const reviewedRemote = this._describeRemote(reviewed.remoteState);
+                    if (!reviewedRemote || reviewedRemote.base.revision !== remote.base.revision ||
+                        reviewedRemote.base.fingerprint !== remote.base.fingerprint ||
+                        !this.arePersistedStatesEqual(this.state, reviewed.localState)) {
+                        this._requireConflict(data.state);
+                        return failure('Records changed during review. Review the updated conflict.');
+                    }
 
-            // 2. Re-check current server revision to ensure server has not advanced again
-            let currentServerRev = Number(this.activeConflict.remoteRevision || 0);
-            if (typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id) {
-                try {
-                    const { data: latestRemote } = await supabaseClient.client
-                        .from('app_state')
-                        .select('state, updated_at')
-                        .eq('user_id', supabaseClient.session.user.id)
-                        .maybeSingle();
-                    if (latestRemote && latestRemote.state) {
-                        const actualRemoteRev = Number(latestRemote.state.revision || 0);
-                        if (actualRemoteRev !== currentServerRev) {
-                            // Server moved again! Refresh conflict and abort overwrite
-                            console.warn(`[StorageManager] Server revision moved from ${currentServerRev} to ${actualRemoteRev} during conflict review.`);
-                            this.stashConflictState(this.state, latestRemote.state);
-                            return {
-                                success: false,
-                                conflict: true,
-                                error: 'Server revision advanced during review. Conflict stash refreshed with latest cloud state.'
-                            };
+                    const acceptingCloud = strategy === 'accept_cloud';
+                    const side = acceptingCloud ? 'local' : 'remote';
+                    const backup = acceptingCloud ? this.state : data.state;
+                    const backupKey = `${this.getActiveStorageKey()}_${side}_backup_${Date.now()}`;
+                    const payload = JSON.stringify(backup);
+                    localStorage.setItem(backupKey, payload);
+                    if (localStorage.getItem(backupKey) !== payload) return failure('The recovery backup could not be verified.');
+
+                    if (acceptingCloud) {
+                        if (!this._adoptRemote(remote)) return failure('Cloud records could not be saved locally.');
+                        if (typeof document !== 'undefined') {
+                            try {
+                                this.exportJSON(backup, 'ExpenseManager_LocalConflict_Backup');
+                            } catch {
+                                // The account-scoped archive already preserves the local snapshot.
+                            }
                         }
                     }
-                } catch (err) {
-                    console.warn('[StorageManager] Server pre-flight check failed, proceeding cautiously:', err);
-                }
-            }
+                    return { success: true, strategy };
+                });
+                if (!prepared || !prepared.success) return prepared || failure('The active account changed.');
+                if (strategy === 'accept_cloud') return prepared;
 
-            this.state.revision = Math.max(
-                currentServerRev,
-                Number(this.activeConflict.localRevision || 0)
-            ) + 1;
-            this.state._updatedAt = new Date().toISOString();
-            this._saveDataDirect();
-            // Perform atomic revision-conditional update matching currentServerRev
-            const pushed = await this.pushToSupabase({ expectedRemoteRevision: currentServerRev });
-            if (pushed) {
-                this.activeConflict = null;
-                if (typeof localStorage !== 'undefined') {
-                    localStorage.removeItem(`${this.getActiveStorageKey()}_conflict_stash`);
-                }
-                if (typeof app !== 'undefined') {
-                    this.notifySyncStatus();
-                    app.renderAll();
-                }
-                return { success: true, strategy: 'overwrite_cloud' };
+                const pushed = await this._pushCloudSnapshot({
+                    base: remote.base, updatedAt: data.updated_at, conflict: reviewed
+                }, isCurrent);
+                return pushed && isCurrent() && !this.activeConflict
+                    ? prepared : failure('Cloud records could not be replaced. The conflict was preserved.');
+            } catch {
+                return failure('The conflict could not be resolved safely.');
             }
-            return {
-                success: false,
-                conflict: true,
-                error: 'Server revision advanced during resolution. Server modified by another device. Fresh conflict stashed.'
-            };
-        } else if (strategy === 'accept_cloud') {
-            console.log('[StorageManager] Accepting cloud state and archiving local draft.');
-            // 1. Create durable local backup in localStorage and verify persistence
-            const localPayload = JSON.stringify(this.activeConflict.localState || this.state, null, 2);
-            const localBackupKey = `${this.getActiveStorageKey()}_local_backup_${Date.now()}`;
-            if (typeof localStorage !== 'undefined') {
-                try {
-                    localStorage.setItem(localBackupKey, localPayload);
-                    if (!localStorage.getItem(localBackupKey)) {
-                        return { success: false, error: 'Failed to verify durable local backup in storage before adopting cloud state.' };
-                    }
-                } catch (e) {
-                    return { success: false, error: `Local backup failed: ${e.message}` };
-                }
-            }
-
-            // Optional browser file download if supported
-            if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-                try {
-                    const blob = new Blob([localPayload], { type: 'application/json' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `ExpenseManager_LocalConflict_Backup_${new Date().toISOString().split('T')[0]}.json`;
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
-                    URL.revokeObjectURL(url);
-                } catch (e) {
-                    console.warn('[StorageManager] Could not trigger download directly:');
-                }
-            }
-
-            // 2. Validate and adopt remote state safely
-            const preview = this.previewContinuousLedgerMigration(this.activeConflict.remoteState);
-            if (!preview.success) {
-                return { success: false, error: `Remote state migration failed: ${preview.error}` };
-            }
-            this.applyContinuousLedgerMigration(preview, { isAuthoritativeRemote: true });
-            this.lastConfirmedCloudRevision = Number(this.state.revision) || 1;
-            this._persistConfirmedCloudRevision(this.lastConfirmedCloudRevision);
-            this.cloudSyncStatus = 'CONFIRMED';
-            this.activeConflict = null;
-            if (typeof localStorage !== 'undefined') {
-                localStorage.removeItem(`${this.getActiveStorageKey()}_conflict_stash`);
-            }
-            if (typeof app !== 'undefined') {
-                this.notifySyncStatus();
-                app.renderAll();
-            }
-            return { success: true, strategy: 'accept_cloud' };
-        } else if (strategy === 'merge_nonconflicting') {
-            console.warn('[StorageManager] Automated merge requested, but disabled for financial safety.');
-            return {
-                success: false,
-                code: 'MERGE_DISABLED',
-                error: 'Automated transaction merging without 3-way balance reconstruction baseline is disabled for financial safety.'
-            };
-        }
-
-        return { success: false, error: `Unknown conflict strategy: ${strategy}` };
+        });
     }
 
     /**
@@ -926,7 +805,7 @@ class StorageManager {
      * Prevents cross-account data leakage on shared browsers.
      */
     getActiveStorageKey() {
-        const userId = this.currentUserId || (typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id);
+        const userId = this.currentUserId;
         if (userId) {
             return `${BASE_STORAGE_KEY}_${userId}`;
         }
@@ -941,7 +820,7 @@ class StorageManager {
     onUserLogin(userId) {
         if (!userId) return;
 
-        const previousUserId = this.currentUserId;
+        if (this.currentUserId === userId) return;
         this.currentUserId = userId;
 
         const userKey = `${BASE_STORAGE_KEY}_${userId}`;
@@ -952,16 +831,9 @@ class StorageManager {
         if (legacyData && !localStorage.getItem(userKey)) {
             let isVerifiedOwner = false;
             try {
-                const projectRef = window.SUPABASE_CONFIG?.projectRef;
-                const authKey = projectRef ? `sb-${projectRef}-auth-token` : null;
-                const authData = authKey ? localStorage.getItem(authKey) : null;
-                if (authData) {
-                    const parsedAuth = JSON.parse(authData);
-                    if (parsedAuth?.user?.id === userId) {
-                        isVerifiedOwner = true;
-                    }
-                }
-            } catch (e) {
+                const legacy = JSON.parse(legacyData);
+                isVerifiedOwner = legacy?.userId === userId || legacy?.ownerUserId === userId;
+            } catch {
                 console.warn('[Storage] Error verifying legacy storage ownership:');
             }
 
@@ -978,31 +850,36 @@ class StorageManager {
             }
         }
 
-        // If the user changed or this is first init:
-        if (previousUserId !== userId) {
-            if (typeof app !== 'undefined') app.cancelCurrentReportPrint?.();
-            this.initialSyncDone = false;
-            this.accountStatus = 'UNRESOLVED';
-            this.cloudSyncStatus = 'IDLE';
-            this.syncError = null;
-            this.activeConflict = null;
-            this._isSyncWorkerRunning = false;
-            this.state = this.loadData();
-            this.lastConfirmedCloudFingerprint = null;
-            this.lastConfirmedCloudPersistedFingerprint = null;
-            this.confirmedInSession = false;
-            this.lastConfirmedCloudRevision = this._loadConfirmedCloudRevision();
-            this.isFirstLoad = !localStorage.getItem(this.getActiveStorageKey());
-            this.notifySyncStatus();
-        }
+        this._invalidateCloudWork();
+        if (typeof app !== 'undefined') app.cancelCurrentReportPrint?.();
+        this.initialSyncDone = false;
+        this.accountStatus = 'UNRESOLVED';
+        this.cloudSyncStatus = 'IDLE';
+        this.syncError = null;
+        this.activeConflict = this._readSyncRecord('_conflict_stash');
+        this.migrationError = null;
+        this.state = this.loadData();
+        this.lastConfirmedCloudFingerprint = null;
+        this.lastConfirmedCloudPersistedFingerprint = null;
+        this.confirmedInSession = false;
+        this.lastConfirmedCloudRevision = this._loadConfirmedCloudRevision();
+        this.isFirstLoad = !localStorage.getItem(this.getActiveStorageKey());
+        this.notifySyncStatus();
+    }
+
+    _invalidateCloudWork() {
+        this._accountGeneration++;
+        this._cloudOperation = null;
+        this._pullPromise = null;
+        this._syncWorker = null;
+        this._inExclusiveTransaction = false;
     }
 
     /**
-     * Handle user logout.
-     * Clears in-memory financial data and resets state to default so no data
-     * bleeds into subsequent logins or unauthenticated views.
+     * Clear in-memory account state and invalidate outstanding work.
      */
     onUserLogout() {
+        this._invalidateCloudWork();
         if (typeof app !== 'undefined') app.cancelCurrentReportPrint?.();
         this.currentUserId = null;
         this.initialSyncDone = false;
@@ -1016,8 +893,9 @@ class StorageManager {
         this.confirmedInSession = false;
         this.lastConfirmedCloudAt = null;
         this.activeConflict = null;
-        this._isSyncWorkerRunning = false;
         this.state = JSON.parse(JSON.stringify(defaultState));
+        this._lastStoredState = null;
+        this.migrationError = null;
         this._attachBudgetAccessors(this.state);
         this.notifySyncStatus();
     }
@@ -1026,12 +904,20 @@ class StorageManager {
         try {
             const key = this.getActiveStorageKey();
             const data = localStorage.getItem(key);
+            this._lastStoredState = data;
             if (data) {
                 const parsed = JSON.parse(data);
+                const lineage = this._localLineage(parsed);
                 const preview = this.previewContinuousLedgerMigration(parsed);
                 if (preview.success) {
                     this._attachHistoryGetters(preview.migratedState);
                     this._attachBudgetAccessors(preview.migratedState);
+                    if (lineage.kind === 'ambiguous') {
+                        delete preview.migratedState._localSync;
+                    } else {
+                        lineage.fingerprint = this.computePersistedStateFingerprint(preview.migratedState);
+                        preview.migratedState._localSync = lineage;
+                    }
                     return preview.migratedState;
                 } else {
                     console.error('[Storage] Local data migration validation failed. Safe-halting storage load:');
@@ -1044,6 +930,7 @@ class StorageManager {
             }
         } catch (e) {
             console.error("Failed to load local data");
+            this.migrationError = 'Local financial records could not be read.';
         }
         const fallbackState = JSON.parse(JSON.stringify(defaultState));
         this._attachBudgetAccessors(fallbackState);
@@ -1284,12 +1171,7 @@ class StorageManager {
             this.lastConfirmedCloudPersistedFingerprint === this.computePersistedStateFingerprint(this.state);
         let pending = ['LOCAL_SAVED', 'SYNC_PENDING', 'SYNCING'].includes(status) ||
             (hasConfirmation && !matchesConfirmation);
-        if (!pending) {
-            try {
-                const queued = JSON.parse(localStorage.getItem(`${this.getActiveStorageKey()}_pending_sync`));
-                pending = queued?.userId === this.currentUserId;
-            } catch (e) { }
-        }
+        if (!pending) pending = this._localLineage().kind === 'pending';
 
         let visibleStatus = status;
         if (status === 'CONFLICT' || this.activeConflict) visibleStatus = 'CONFLICT';
@@ -1500,6 +1382,7 @@ class StorageManager {
                     ? state.preferences.activeCountries
                     : ['JP', 'IN'];
                 state.preferences = {
+                    ...state.preferences,
                     version: state.preferences.version || 1,
                     activeCountries: currentActive,
                     defaultCountry: state.preferences.defaultCountry || (currentActive.includes('JP') ? 'JP' : currentActive[0]),
@@ -1512,6 +1395,11 @@ class StorageManager {
                     theme: state.preferences.theme || 'dark'
                 };
             }
+
+            // Resolve the defaults that settings rendering otherwise materializes in memory.
+            state.userProfile ??= { ...defaultState.userProfile };
+            state.regionalPreferences ??= { ...defaultState.regionalPreferences };
+            state.privacyPreferences ??= { ...defaultState.privacyPreferences };
 
             // Remap Rent from JP to IN
             const jpRentIndex = state.categories.JP.findIndex(c => c.id === 'jp-rent');
@@ -1810,7 +1698,9 @@ class StorageManager {
         // 3. Persist to localStorage before committing in-memory replacement
         try {
             if (typeof localStorage !== 'undefined') {
-                localStorage.setItem(this.getActiveStorageKey(), JSON.stringify(migratedState));
+                const payload = JSON.stringify(migratedState);
+                localStorage.setItem(this.getActiveStorageKey(), payload);
+                this._lastStoredState = payload;
             }
         } catch (e) {
             console.error('[Migration] Failed to write migrated state to localStorage:');
@@ -1863,680 +1753,435 @@ class StorageManager {
         return activeCount + historyRawCount;
     }
 
-    async syncFromSupabase() {
-        if (typeof supabaseClient === 'undefined' || !supabaseClient.session || !supabaseClient.session.user) {
-            // Not logged in — allow local saves to work normally
-            this.initialSyncDone = true;
-            this.accountStatus = this.hasEstablishedFinancialData(this.state) ? 'EXISTING_USER' : 'NEW_USER';
-            return false;
+    _accountGuard(userId = this.currentUserId) {
+        const generation = this._accountGeneration;
+        return () => this._accountGeneration === generation && this.currentUserId === userId &&
+            typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id === userId;
+    }
+
+    _runCloudOperation(operation) {
+        const isCurrent = this._accountGuard();
+        const run = () => isCurrent() ? operation(isCurrent) : false;
+        const previous = this._cloudOperation;
+        const task = previous ? previous.then(run, run) : Promise.resolve(run());
+        this._cloudOperation = task;
+        const release = () => {
+            if (this._cloudOperation === task) this._cloudOperation = null;
+        };
+        task.then(release, release);
+        return task;
+    }
+
+    _withLocalSyncLock(isCurrent, operation) {
+        const run = () => isCurrent() ? operation() : false;
+        const lockName = this.getLockScopeName();
+        if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+            return navigator.locks.request(lockName, { mode: 'exclusive' }, run);
         }
+        return this._runWithFallbackLock(lockName, run);
+    }
 
-        const userId = supabaseClient.session.user.id;
-        this.onUserLogin(userId);
-
+    _readSyncRecord(suffix) {
         try {
-            const { data, error } = await supabaseClient.client
-                .from('app_state')
-                .select('state, updated_at')
-                .eq('user_id', userId)
-                .maybeSingle();
-
-            if (this.currentUserId !== userId || supabaseClient.session?.user?.id !== userId) return false;
-
-            if (error) {
-                console.error('[Sync] Error fetching from Supabase:');
-                if (typeof window !== 'undefined' && window.appDiagnostics) {
-                    window.appDiagnostics.record('syncFromSupabase', error.code || 'SYNC_FETCH_ERROR');
-                }
-                // Any query/network/auth/cardinality error fails closed cleanly
-                this.accountStatus = 'SYNC_FAILED';
-                this.cloudSyncStatus = 'FAILED';
-                this.syncError = error.message || String(error);
-                this.initialSyncDone = true;
-                return false;
-            }
-
-            if (!data) {
-                // Legitimate 0-row missing remote state for user (without spurious HTTP 406)
-                const isDraft = this.isDraftOnboardingConfiguration(this.state);
-                const hasEstablishedLegacy = this.isEstablishedLegacyFinancialData(this.state);
-
-                if (hasEstablishedLegacy) {
-                    console.log('[Sync] No remote state found, but established legacy financial data detected. Initializing cloud backup...');
-                    this.accountStatus = 'EXISTING_USER';
-                    this.cloudSyncStatus = 'SYNCING';
-                    if (this.state.preferences) {
-                        this.state.preferences.onboardingCompleted = true;
-                    }
-                    this.initialSyncDone = true;
-                    const pushed = await this.pushToSupabase({ isInitialization: true });
-                    this.cloudSyncStatus = pushed ? 'CONFIRMED' : 'FAILED';
-                } else if (isDraft) {
-                    console.log('[Sync] Incomplete onboarding draft detected locally. Preserving local draft, deferring cloud push.');
-                    this.accountStatus = 'ONBOARDING_INCOMPLETE';
-                    this.cloudSyncStatus = 'IDLE';
-                    this.initialSyncDone = true;
-                } else {
-                    console.log('[Sync] Genuine new user account detected (no remote row, empty financial data). Onboarding required.');
-                    this.accountStatus = 'NEW_USER';
-                    this.cloudSyncStatus = 'IDLE';
-                    if (this.state.preferences) {
-                        this.state.preferences.onboardingCompleted = false;
-                        this.state.preferences.onboardingStep = 1;
-                    }
-                    this.initialSyncDone = true;
-                    // Intentionally do NOT push placeholder default wallets to cloud yet!
-                }
-                return false;
-            }
-
-            if (data && data.state) {
-                const remote = data.state;
-                const remoteIsValid = remote && remote.wallets && Array.isArray(remote.transactions);
-
-                if (!remoteIsValid) {
-                    console.warn('[Sync] Remote state invalid or empty structure.');
-                    const isDraft = this.isDraftOnboardingConfiguration(this.state);
-                    const hasEstablishedLegacy = this.isEstablishedLegacyFinancialData(this.state);
-                    if (hasEstablishedLegacy) {
-                        console.log('[Sync] Local state has valid data. Preserving local and pushing up...');
-                        this.accountStatus = 'EXISTING_USER';
-                        this.cloudSyncStatus = 'SYNCING';
-                        this.initialSyncDone = true;
-                        const pushed = await this.pushToSupabase({ isInitialization: true });
-                        this.cloudSyncStatus = pushed ? 'CONFIRMED' : 'FAILED';
-                    } else if (isDraft) {
-                        this.accountStatus = 'ONBOARDING_INCOMPLETE';
-                        this.cloudSyncStatus = 'IDLE';
-                        this.initialSyncDone = true;
-                    } else {
-                        this.accountStatus = 'NEW_USER';
-                        this.cloudSyncStatus = 'IDLE';
-                        this.initialSyncDone = true;
-                    }
-                    return false;
-                }
-
-                // Authoritative remote is structurally valid — run full migration preview
-                const preview = this.previewContinuousLedgerMigration(remote);
-                if (!preview.success) {
-                    console.error('[Sync] Migration of authoritative remote state failed validation. Halting sync:');
-                    this.accountStatus = 'SYNC_FAILED';
-                    this.cloudSyncStatus = 'FAILED';
-                    this.syncError = preview.error;
-                    this.initialSyncDone = true;
-                    return false;
-                }
-
-                // Strict Revision-Lineage Sync
-                const normalizedRemote = preview.migratedState;
-                const localRev = Number(this.state.revision || 1);
-                const remoteRev = Number(remote.revision || 1);
-                const lastConfirmedRev = Number(this.lastConfirmedCloudRevision || 0);
-
-                const remoteNeedsMigration = remote && (!remote.schemaVersion || remote.schemaVersion < 3 ||
-                    (Array.isArray(remote.history) && remote.history.some(h => {
-                        const desc = Object.getOwnPropertyDescriptor(h, 'transactions');
-                        return desc && Array.isArray(desc.value) && desc.value.length > 0;
-                    })) || !remote.preferences || !remote.budgets);
-
-                const hasEstablished = this.hasEstablishedFinancialData(this.state) || this.isEstablishedLegacyFinancialData(this.state);
-                const isContentIdentical = this.arePersistedStatesEqual(this.state, normalizedRemote);
-
-                if (!hasEstablished) {
-                    // Fresh device / returning user without local data adopting cloud
-                    console.log(`[Sync] Fresh device adopting remote state (Rev ${remoteRev}). Applying...`);
-                    const persisted = this.applyContinuousLedgerMigration(preview, { isAuthoritativeRemote: true });
-                    if (!persisted) {
-                        this.accountStatus = 'SYNC_FAILED';
-                        this.cloudSyncStatus = 'FAILED';
-                        this.initialSyncDone = true;
-                        return false;
-                    }
-
-                    if (this.state.preferences && this.state.preferences.onboardingCompleted === false) {
-                        const hasTx = this.getUniqueTransactionCount(this.state) > 0;
-                        this.accountStatus = hasTx ? 'EXISTING_USER' : 'ONBOARDING_INCOMPLETE';
-                        this.cloudSyncStatus = 'IDLE';
-                    } else {
-                        this.accountStatus = 'EXISTING_USER';
-                        this.cloudSyncStatus = 'CONFIRMED';
-                    }
-
-                    this.lastConfirmedCloudRevision = remoteRev;
-                    this._persistConfirmedCloudRevision(this.lastConfirmedCloudRevision);
-                    this.isFirstLoad = false;
-                    this.initialSyncDone = true;
-                    this.checkRollover();
-
-                    if (remoteNeedsMigration) {
-                        await this.pushToSupabase({ expectedRemoteRevision: remoteRev });
-                    }
-
-                    this.notifySyncStatus();
-                    return true;
-                }
-
-                // Both sides have established local data.
-                if (isContentIdentical) {
-                    if (localRev === remoteRev) {
-                        console.log(`[Sync] Local and remote states are completely identical (Rev ${localRev}). System in sync.`);
-                        this.lastConfirmedCloudRevision = remoteRev;
-                        this._persistConfirmedCloudRevision(this.lastConfirmedCloudRevision);
-                        this.accountStatus = 'EXISTING_USER';
-                        this.cloudSyncStatus = 'CONFIRMED';
-                        this.initialSyncDone = true;
-                        this.notifySyncStatus();
-                        return false;
-                    } else if (remoteRev > localRev) {
-                        console.log(`[Sync] Remote revision is ahead (${remoteRev} vs ${localRev}) with identical content. Fast-forwarding local revision...`);
-                        this.state.revision = remoteRev;
-                        this._saveDataDirect();
-                        this.lastConfirmedCloudRevision = remoteRev;
-                        this._persistConfirmedCloudRevision(this.lastConfirmedCloudRevision);
-                        this.accountStatus = 'EXISTING_USER';
-                        this.cloudSyncStatus = 'CONFIRMED';
-                        this.initialSyncDone = true;
-                        this.notifySyncStatus();
-                        return false;
-                    } else {
-                        console.log(`[Sync] Local revision is ahead (${localRev} vs ${remoteRev}) with identical content. Enqueuing sync...`);
-                        this.accountStatus = 'EXISTING_USER';
-                        this.cloudSyncStatus = 'SYNC_PENDING';
-                        this.initialSyncDone = true;
-                        this.notifySyncStatus();
-                        this.enqueueCloudSync(this.state.revision);
-                        return false;
-                    }
-                }
-
-                // Persisted contents differ! Determine lineage relative to lastConfirmedRev
-                const hasPendingLocalEdits = localRev > lastConfirmedRev;
-                const hasRemoteAdvanced = remoteRev > lastConfirmedRev;
-
-                if (hasPendingLocalEdits && !hasRemoteAdvanced) {
-                    // Case A: Local has pending unconfirmed edits, server unchanged since lastConfirmedRev
-                    console.log(`[Sync] Local state has pending edits (Rev ${localRev} vs remote ${remoteRev}, last confirmed ${lastConfirmedRev}). Enqueuing conditional upload...`);
-                    this.accountStatus = 'EXISTING_USER';
-                    this.cloudSyncStatus = 'SYNC_PENDING';
-                    this.initialSyncDone = true;
-                    this.notifySyncStatus();
-                    this.enqueueCloudSync(this.state.revision);
-                    return false;
-                } else if (!hasPendingLocalEdits && hasRemoteAdvanced) {
-                    // Case B: Local is clean, server has advanced past lastConfirmedRev (e.g. note-only edit on another device)
-                    console.log(`[Sync] Remote state has advanced (Rev ${remoteRev} vs local ${localRev}, last confirmed ${lastConfirmedRev}). Adopting server state...`);
-                    const persisted = this.applyContinuousLedgerMigration(preview, { isAuthoritativeRemote: true });
-                    if (!persisted) {
-                        this.accountStatus = 'SYNC_FAILED';
-                        this.cloudSyncStatus = 'FAILED';
-                        this.initialSyncDone = true;
-                        return false;
-                    }
-
-                    if (this.state.preferences && this.state.preferences.onboardingCompleted === false) {
-                        const hasTx = this.getUniqueTransactionCount(this.state) > 0;
-                        this.accountStatus = hasTx ? 'EXISTING_USER' : 'ONBOARDING_INCOMPLETE';
-                        this.cloudSyncStatus = 'IDLE';
-                    } else {
-                        this.accountStatus = 'EXISTING_USER';
-                        this.cloudSyncStatus = 'CONFIRMED';
-                    }
-
-                    this.lastConfirmedCloudRevision = remoteRev;
-                    this._persistConfirmedCloudRevision(this.lastConfirmedCloudRevision);
-                    this.isFirstLoad = false;
-                    this.initialSyncDone = true;
-                    this.checkRollover();
-
-                    if (remoteNeedsMigration) {
-                        await this.pushToSupabase({ expectedRemoteRevision: remoteRev });
-                    }
-
-                    this.notifySyncStatus();
-                    return true;
-                } else {
-                    // Case C & Case D:
-                    // Case C: Both local and remote have advanced past lastConfirmedRev (branch divergence)!
-                    // Case D: Revisions are equal (or neither advanced past lastConfirmed), but persisted contents differ!
-                    const reason = (hasPendingLocalEdits && hasRemoteAdvanced)
-                        ? `Branch divergence detected! Local rev ${localRev}, Remote rev ${remoteRev}, Last confirmed rev ${lastConfirmedRev}.`
-                        : `Persisted content divergence detected at revision local ${localRev} vs remote ${remoteRev}.`;
-                    console.warn('[Sync] A conflict requires review.');
-                    this.stashConflictState(this.state, remote);
-                    this.accountStatus = 'EXISTING_USER';
-                    this.cloudSyncStatus = 'CONFLICT';
-                    this.syncError = (hasPendingLocalEdits && hasRemoteAdvanced)
-                        ? 'Both local and cloud states have divergent modifications.'
-                        : 'Local and cloud states have conflicting content at the same revision.';
-                    this.initialSyncDone = true;
-                    if (typeof app !== 'undefined') {
-                        this.notifySyncStatus();
-                        if (typeof app.openConflictResolutionModal === 'function') app.openConflictResolutionModal();
-                    }
-                    return false;
-                }
-            }
-        } catch (e) {
-            if (this.currentUserId !== userId || supabaseClient.session?.user?.id !== userId) return false;
-            console.error('[Sync] Supabase sync failed with exception:');
-            this.accountStatus = 'SYNC_FAILED';
-            this.cloudSyncStatus = 'FAILED';
-            this.syncError = e.message || String(e);
-            this.initialSyncDone = true;
-        } finally {
-            this.notifySyncStatus();
+            return JSON.parse(localStorage.getItem(`${this.getActiveStorageKey()}${suffix}`));
+        } catch {
+            return null;
         }
+    }
+
+    _localLineage(state = this.state) {
+        const record = state?._localSync;
+        if (record && record.userId === this.currentUserId && record.localRevision === state.revision &&
+            (record.kind === 'clean' ? this._validBase(record.base) :
+                ['pending', 'review'].includes(record.kind) && typeof record.branch === 'string' &&
+                (!record.base || this._validBase(record.base))) &&
+            record.fingerprint === this.computePersistedStateFingerprint(state)) {
+            return record;
+        }
+
+        // Older, incomplete metadata cannot certify the persisted snapshot.
+        return { kind: 'ambiguous' };
+    }
+
+    // A series of commits keeps the same branch until it reaches a confirmed snapshot.
+    // An acknowledgment may advance the base only for descendants of its outbound snapshot.
+    _markLocalMutation(previous, requireReview = false) {
+        if (!this.currentUserId) return;
+        const lineage = previous || this._localLineage();
+        const kind = requireReview || lineage.kind === 'review' ? 'review' : 'pending';
+        this.state._localSync = {
+            userId: this.currentUserId,
+            kind,
+            branch: kind === 'pending' && lineage.kind === 'pending'
+                ? lineage.branch : `${this.tabId}:${Date.now()}:${Math.random()}`,
+            base: kind === 'pending' ? lineage.base || null : null,
+            mayInitialize: kind === 'pending' && (lineage.mayInitialize ||
+                ['NEW_USER', 'ONBOARDING_INCOMPLETE'].includes(this.accountStatus)),
+            localRevision: this.state.revision,
+            fingerprint: this.computePersistedStateFingerprint(this.state)
+        };
+    }
+
+    _describeRemote(state) {
+        const revision = state?.revision == null ? null : String(state.revision);
+        if (!state?.wallets || typeof state.wallets !== 'object' || Array.isArray(state.wallets) ||
+            !Object.keys(state.wallets).length || Object.values(state.wallets).some(wallet => !wallet ||
+                typeof wallet !== 'object' || Array.isArray(wallet) || !Number.isFinite(Number(wallet.balance))) ||
+            !Array.isArray(state.transactions) || state.transactions.some(tx => !tx || typeof tx !== 'object' || Array.isArray(tx)) ||
+            (revision !== null &&
+                (!/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision))))) return null;
+        const preview = this.previewContinuousLedgerMigration(state);
+        if (!preview.success) return null;
+        const normalized = preview.migratedState;
+        delete normalized._localSync;
+        normalized.revision = Number(revision) || 1;
+        return { preview, base: { revision, fingerprint: this.computePersistedStateFingerprint(normalized) } };
+    }
+
+    _validBase(base) {
+        return Boolean(base && /^[0-9a-f]{16}$/.test(base.fingerprint) &&
+            (base.revision === null || (/^[1-9]\d*$/.test(base.revision) && Number.isSafeInteger(Number(base.revision)))));
+    }
+
+    _sameBase(left, right) {
+        return Boolean(left && right && left.revision === right.revision && left.fingerprint === right.fingerprint &&
+            (left.revision !== null || left.updatedAt === right.updatedAt));
+    }
+
+    _pendingBase(lineage) {
+        const receipt = this._readSyncRecord('_sync_meta')?.receipt;
+        if (lineage.branch && receipt?.branch === lineage.branch && this._validBase(receipt.base) &&
+            Number(receipt.base.revision) >= (Number(lineage.base?.revision) || 0)) return receipt.base;
+        return lineage.base;
+    }
+
+    _clearConflict() {
+        localStorage.removeItem(`${this.getActiveStorageKey()}_conflict_stash`);
+        this.activeConflict = null;
+    }
+
+    _syncFailure(message) {
+        this.syncError = message;
+        this.cloudSyncStatus = this.activeConflict ? 'CONFLICT' : 'FAILED';
+        this.notifySyncStatus();
         return false;
     }
 
-    retryPendingSync() {
-        if (!this._isSyncWorkerRunning) this.enqueueCloudSync(this.state.revision, { retry: true });
-    }
-
-    async pushToSupabase(options = {}) {
-        if (typeof supabaseClient === 'undefined' || !supabaseClient.session || !supabaseClient.session.user) {
-            return false;
-        }
-
-        const userId = supabaseClient.session.user.id;
-        if (!userId) return false;
-
-        // Account isolation guard before outbound request
-        if (this.currentUserId && this.currentUserId !== userId) {
-            console.warn('[Storage] Session user does not match authenticated StorageManager context. Halting push.');
-            return false;
-        }
-
-        const allowExplicitPersist = Boolean(options && (options.force || options.allowOnboardingPersist));
-
-        // Fail-closed guard: do not push if synchronization failed with server/network error
-        // UNLESS an explicit retry / forced persist is requested
-        if (this.accountStatus === 'SYNC_FAILED' && !allowExplicitPersist) {
-            console.warn('[Storage] Refusing to push state to Supabase while in SYNC_FAILED state.');
-            return false;
-        }
-
-        // Safety guard for Risk 1:
-        // Draft onboarding configuration (preferences.onboardingCompleted !== true) must NEVER
-        // be uploaded to Supabase, even if the user entered nonzero wallet opening balances
-        // or draft budgets. It remains strictly local until onboarding is explicitly completed.
-        const isSetupCompleted = Boolean(this.state.preferences?.onboardingCompleted);
-
-        if (!isSetupCompleted && !allowExplicitPersist) {
-            console.log('[Storage] Deferring pushToSupabase: draft onboarding configuration must not be uploaded before confirmation.');
-            return false;
-        }
-
-        // Basic payload integrity validation
-        if (!this.state || !this.state.wallets || !Array.isArray(this.state.transactions)) {
-            console.error("[Storage] Refusing to push invalid state payload to Supabase");
-            return false;
-        }
-
-        if (this.state._haltedMigration || this.migrationError) {
-            console.error("[Storage] Refusing to push state to Supabase because migration was halted due to validation/conflict errors.");
-            return false;
-        }
-
-        // Capture immutable snapshot of outbound state before initiating asynchronous network request
-        const requestUserId = userId;
-        const isCurrentAccount = () => supabaseClient.session?.user?.id === requestUserId &&
-            (!this.currentUserId || this.currentUserId === requestUserId);
-        const expectedRev = options.expectedRemoteRevision !== undefined
-            ? Number(options.expectedRemoteRevision)
-            : (Number(this.lastConfirmedCloudRevision) || 1);
-        const outboundSnapshot = JSON.parse(JSON.stringify(this.state));
-        const outboundRevision = Number(outboundSnapshot.revision) || 1;
-        const outboundFingerprint = this.computeFinancialFingerprint(outboundSnapshot);
-        const outboundPersistedFingerprint = this.computePersistedStateFingerprint(outboundSnapshot);
-
-        try {
-            if (options.isInitialization) {
-                // Initial creation of cloud row for a new user / first cloud backup
-                // Uses insert to ensure two devices initializing concurrently cannot overwrite each other
-                let insertQuery = supabaseClient.client
-                    .from('app_state')
-                    .insert({
-                        user_id: requestUserId,
-                        state: outboundSnapshot,
-                        updated_at: new Date().toISOString()
-                    });
-
-                if (typeof insertQuery?.select === 'function') {
-                    insertQuery = insertQuery.select('user_id, state, updated_at');
-                }
-
-                const { data, error: insertErr } = await insertQuery;
-
-                // Account isolation guard after await: ensure user session did not mutate during flight
-                if (!isCurrentAccount()) {
-                    console.warn('[Sync] User session changed while cloud initialization request was in flight. Discarding acknowledgment.');
-                    return false;
-                }
-
-                if (insertErr) {
-                    // If unique constraint violation, another device created the row first
-                    if (insertErr.code === '23505' || String(insertErr.message || '').includes('duplicate key') || String(insertErr.details || '').includes('already exists')) {
-                        console.warn('[Sync] Cloud row already initialized concurrently by another device. Fetching remote row to resolve...');
-                        const { data: remoteRow, error: fetchErr } = await supabaseClient.client
-                            .from('app_state')
-                            .select('user_id, state, updated_at')
-                            .eq('user_id', requestUserId)
-                            .maybeSingle();
-                        if (!isCurrentAccount()) return false;
-                        if (remoteRow && remoteRow.state) {
-                            const remoteRev = Number(remoteRow.state.revision);
-                            const remoteFingerprint = this.computeFinancialFingerprint(remoteRow.state);
-                            if (remoteRev === outboundRevision && remoteFingerprint === outboundFingerprint && this.arePersistedStatesEqual(remoteRow.state, outboundSnapshot)) {
-                                console.log(`[Sync] Authoritative server check revealed server already committed initial revision ${outboundRevision}. Confirming...`);
-                                this.syncError = null;
-                                if (remoteRev >= (Number(this.lastConfirmedCloudRevision) || 0)) {
-                                    this._persistConfirmedCloudRevision(remoteRev, outboundFingerprint, outboundPersistedFingerprint);
-                                }
-                                const currentLocalRev = Number(this.state.revision) || 1;
-                                const currentLocalFingerprint = this.computeFinancialFingerprint(this.state);
-                                if (this.lastConfirmedCloudRevision >= currentLocalRev && this.lastConfirmedCloudFingerprint === currentLocalFingerprint && this.arePersistedStatesEqual(this.state, outboundSnapshot)) {
-                                    this.cloudSyncStatus = 'CONFIRMED';
-                                    if (typeof localStorage !== 'undefined') {
-                                        localStorage.removeItem(`${this.getActiveStorageKey()}_pending_sync`);
-                                    }
-                                    this.notifySyncStatus();
-                                } else {
-                                    this.cloudSyncStatus = 'SYNC_PENDING';
-                                    this.notifySyncStatus();
-                                }
-                                return true;
-                            }
-
-                            this.stashConflictState(this.state, remoteRow.state);
-                            this.cloudSyncStatus = 'CONFLICT';
-                            if (typeof app !== 'undefined') {
-                                this.notifySyncStatus();
-                                if (typeof app.openConflictResolutionModal === 'function') app.openConflictResolutionModal();
-                            }
-                        } else {
-                            this.cloudSyncStatus = 'FAILED';
-                            this.syncError = (fetchErr && fetchErr.message) || 'Cloud row already initialized; could not fetch remote state.';
-                            this.notifySyncStatus();
-                        }
-                        return false;
-                    }
-                    console.error("[Sync] Initial cloud row insert failed:");
-                    this.syncError = insertErr.message || String(insertErr);
-                    this.cloudSyncStatus = 'FAILED';
-                    this.notifySyncStatus();
-                    return false;
-                }
-
-                // Response payload validation
-                let confirmedRev = outboundRevision;
-                const serverRow = Array.isArray(data) ? data[0] : data;
-                if (serverRow && serverRow.user_id && serverRow.user_id !== requestUserId) {
-                    console.error('[Sync] Account mismatch on insert: server response belongs to another user:');
-                    this.syncError = 'Account mismatch in server response.';
-                    this.cloudSyncStatus = 'FAILED';
-                    this.notifySyncStatus();
-                    return false;
-                }
-                const serverState = serverRow?.state;
-                if (serverState) {
-                    if (typeof serverState !== 'object') {
-                        console.error('[Sync] Malformed server response on insert: state is not an object.');
-                        this.syncError = 'Malformed server response.';
-                        this.cloudSyncStatus = 'FAILED';
-                        this.notifySyncStatus();
-                        return false;
-                    }
-                    if (typeof serverState.revision !== 'undefined') {
-                        const sRev = Number(serverState.revision);
-                        if (isNaN(sRev) || sRev !== outboundRevision) {
-                            console.error(`[Sync] Malformed acknowledgment on insert: server returned revision ${sRev}, expected ${outboundRevision}`);
-                            this.syncError = 'Server revision mismatch in response.';
-                            this.cloudSyncStatus = 'FAILED';
-                            this.notifySyncStatus();
-                            return false;
-                        }
-                        confirmedRev = sRev;
-                    }
-                }
-
-                this.syncError = null;
-
-                // Durably confirm strictly the acknowledged revision monotonically
-                if (confirmedRev >= (Number(this.lastConfirmedCloudRevision) || 0)) {
-                    this._persistConfirmedCloudRevision(confirmedRev, outboundFingerprint, outboundPersistedFingerprint);
-                }
-
-                // Check whether newer local changes remain pending
-                const currentLocalRev = Number(this.state.revision) || 1;
-                const currentLocalFingerprint = this.computeFinancialFingerprint(this.state);
-
-                if (this.lastConfirmedCloudRevision >= currentLocalRev && this.lastConfirmedCloudFingerprint === currentLocalFingerprint && this.arePersistedStatesEqual(this.state, outboundSnapshot)) {
-                    this.cloudSyncStatus = 'CONFIRMED';
-                    if (typeof localStorage !== 'undefined') {
-                        localStorage.removeItem(`${this.getActiveStorageKey()}_pending_sync`);
-                    }
-                    this.notifySyncStatus();
-                } else {
-                    this.cloudSyncStatus = 'SYNC_PENDING';
-                    this.notifySyncStatus();
-                }
-                return true;
-            }
-
-            const tableQuery = supabaseClient.client.from('app_state');
-
-            const { data, error } = await tableQuery
-                .update({
-                    state: outboundSnapshot,
-                    updated_at: new Date().toISOString()
-                })
-                .eq('user_id', requestUserId)
-                .eq('state->>revision', String(expectedRev))
-                .select('user_id, state, updated_at');
-
-            // Account isolation guard after await: ensure user session did not mutate during flight
-            if (!isCurrentAccount()) {
-                console.warn('[Sync] User session changed while cloud update request was in flight. Discarding acknowledgment.');
-                return false;
-            }
-
-            if (error) {
-                console.error("[Sync] Conditional CAS update failed:");
-                this.syncError = error.message || String(error);
-                this.cloudSyncStatus = 'FAILED';
-                this.notifySyncStatus();
-                return false;
-            }
-
-            // If 0 rows updated, server revision differs from expectedRev!
-            if (!data || data.length === 0) {
-                console.warn(`[Sync] Supabase CAS conflict! Expected remote revision ${expectedRev}, but cloud row was modified.`);
-                const { data: remoteRow, error: fetchErr } = await supabaseClient.client
-                    .from('app_state')
-                    .select('user_id, state, updated_at')
-                    .eq('user_id', requestUserId)
-                    .maybeSingle();
-
-                if (!isCurrentAccount()) return false;
-                if (remoteRow && remoteRow.state) {
-                    const remoteRev = Number(remoteRow.state.revision);
-                    const remoteFingerprint = this.computeFinancialFingerprint(remoteRow.state);
-                    if (remoteRev === outboundRevision && remoteFingerprint === outboundFingerprint && this.arePersistedStatesEqual(remoteRow.state, outboundSnapshot)) {
-                        console.log(`[Sync] Authoritative server check revealed server already committed revision ${outboundRevision}. Confirming...`);
-                        this.syncError = null;
-                        if (remoteRev >= (Number(this.lastConfirmedCloudRevision) || 0)) {
-                            this._persistConfirmedCloudRevision(remoteRev, outboundFingerprint, outboundPersistedFingerprint);
-                        }
-                        const currentLocalRev = Number(this.state.revision) || 1;
-                        const currentLocalFingerprint = this.computeFinancialFingerprint(this.state);
-                        if (this.lastConfirmedCloudRevision >= currentLocalRev && this.lastConfirmedCloudFingerprint === currentLocalFingerprint && this.arePersistedStatesEqual(this.state, outboundSnapshot)) {
-                            this.cloudSyncStatus = 'CONFIRMED';
-                            if (typeof localStorage !== 'undefined') {
-                                localStorage.removeItem(`${this.getActiveStorageKey()}_pending_sync`);
-                            }
-                            this.notifySyncStatus();
-                        } else {
-                            this.cloudSyncStatus = 'SYNC_PENDING';
-                            this.notifySyncStatus();
-                        }
-                        return true;
-                    }
-
-                    this.stashConflictState(this.state, remoteRow.state);
-                    this.cloudSyncStatus = 'CONFLICT';
-                    this.syncError = 'Cloud state was modified on another device.';
-                    if (typeof app !== 'undefined') {
-                        this.notifySyncStatus();
-                        if (typeof app.openConflictResolutionModal === 'function') app.openConflictResolutionModal();
-                    }
-                } else {
-                    this.cloudSyncStatus = 'FAILED';
-                    this.syncError = (fetchErr && fetchErr.message) || 'CAS revision mismatch; could not fetch remote state.';
-                    this.notifySyncStatus();
-                }
-                return false;
-            }
-
-            // Validate server response data
-            let confirmedRev = outboundRevision;
-            const serverRow = Array.isArray(data) ? data[0] : data;
-            if (serverRow && serverRow.user_id && serverRow.user_id !== requestUserId) {
-                console.error('[Sync] Account mismatch: server response belongs to another user:');
-                this.syncError = 'Account mismatch in server response.';
-                this.cloudSyncStatus = 'FAILED';
-                this.notifySyncStatus();
-                return false;
-            }
-            const serverState = serverRow?.state;
-            if (serverState) {
-                if (typeof serverState !== 'object') {
-                    console.error('[Sync] Malformed server response payload: state is not an object.');
-                    this.syncError = 'Malformed server response.';
-                    this.cloudSyncStatus = 'FAILED';
-                    this.notifySyncStatus();
-                    return false;
-                }
-                if (typeof serverState.revision !== 'undefined') {
-                    const sRev = Number(serverState.revision);
-                    if (isNaN(sRev) || sRev !== outboundRevision) {
-                        console.error(`[Sync] Malformed acknowledgment: server returned revision ${sRev}, expected ${outboundRevision}`);
-                        this.syncError = 'Server revision mismatch in response.';
-                        this.cloudSyncStatus = 'FAILED';
-                        this.notifySyncStatus();
-                        return false;
-                    }
-                    confirmedRev = sRev;
-                }
-            }
-
-            this.syncError = null;
-
-            // Only advance confirmed revision monotonically; never let an older response regress metadata
-            if (confirmedRev >= (Number(this.lastConfirmedCloudRevision) || 0)) {
-                this._persistConfirmedCloudRevision(confirmedRev, outboundFingerprint, outboundPersistedFingerprint);
-            }
-
-            // Check whether newer local changes remain pending
-            const currentLocalRev = Number(this.state.revision) || 1;
-            const currentLocalFingerprint = this.computeFinancialFingerprint(this.state);
-
-            if (this.lastConfirmedCloudRevision >= currentLocalRev && this.lastConfirmedCloudFingerprint === currentLocalFingerprint && this.arePersistedStatesEqual(this.state, outboundSnapshot)) {
-                this.cloudSyncStatus = 'CONFIRMED';
-                if (typeof localStorage !== 'undefined') {
-                    localStorage.removeItem(`${this.getActiveStorageKey()}_pending_sync`);
-                }
-                this.notifySyncStatus();
-            } else {
-                this.cloudSyncStatus = 'SYNC_PENDING';
-                this.notifySyncStatus();
-            }
-            return true;
-        } catch (e) {
-            if (!isCurrentAccount()) return false;
-            console.error("[Sync] Push to Supabase failed:");
-            this.syncError = e.message || String(e);
-            this.cloudSyncStatus = 'FAILED';
-            this.notifySyncStatus();
-            return false;
-        }
-    }
-
-    applyRealtimeUpdate(remoteState, remoteUpdatedAtStr) {
-        const remoteIsValid = remoteState && remoteState.wallets && Array.isArray(remoteState.transactions);
-        if (!remoteIsValid) return false;
-
-        const localRev = Number(this.state?.revision || 1);
-        const lastConfirmedRev = Number(this.lastConfirmedCloudRevision || 0);
-        const remoteRev = Number(remoteState.revision || 0);
-
-        // Check if incoming remote state is completely identical to our local persisted state
-        const isIdenticalContent = this.arePersistedStatesEqual(this.state, remoteState);
-
-        if (isIdenticalContent) {
-            // Server has confirmed our state (or another client reached identical state)
-            if (remoteRev >= this.lastConfirmedCloudRevision) {
-                this.lastConfirmedCloudRevision = remoteRev;
-                this.lastConfirmedCloudFingerprint = this.computeFinancialFingerprint(this.state);
-                this.lastConfirmedCloudPersistedFingerprint = this.computePersistedStateFingerprint(this.state);
-                this._persistConfirmedCloudRevision(this.lastConfirmedCloudRevision, this.lastConfirmedCloudFingerprint, this.lastConfirmedCloudPersistedFingerprint);
-            }
-            if (remoteRev >= localRev) {
-                if (remoteRev > localRev) {
-                    this.state.revision = remoteRev;
-                    this._saveDataDirect();
-                }
-                this.cloudSyncStatus = 'CONFIRMED';
-                this.notifySyncStatus();
-            }
-            return false;
-        }
-
-        // Contents differ! If local has unconfirmed local edits, never overwrite silently via realtime!
-        if (localRev > lastConfirmedRev) {
-            console.warn('[Realtime] Local has unconfirmed edits. Stashing conflicting remote state.');
-            this.stashConflictState(this.state, remoteState);
-            this.cloudSyncStatus = 'CONFLICT';
-            if (typeof app !== 'undefined') {
-                this.notifySyncStatus();
-                if (typeof app.openConflictResolutionModal === 'function') app.openConflictResolutionModal();
-            }
-            return false;
-        }
-
-        // If remote revision is not ahead, check for equal-revision content divergence
-        if (remoteRev <= localRev) {
-            if (remoteRev === localRev) {
-                console.warn(`[Realtime] Conflicting content received at same revision ${remoteRev}. Stashing conflict.`);
-                this.stashConflictState(this.state, remoteState);
-                this.cloudSyncStatus = 'CONFLICT';
-                if (typeof app !== 'undefined') {
-                    this.notifySyncStatus();
-                    if (typeof app.openConflictResolutionModal === 'function') app.openConflictResolutionModal();
-                }
-            }
-            return false;
-        }
-
-        console.log(`[Realtime] Remote state is newer (Rev ${remoteRev} vs local ${localRev}). Applying...`);
-        const preview = this.previewContinuousLedgerMigration(remoteState);
-        if (!preview.success) {
-            console.error('[Realtime] Incoming update failed migration preview:');
-            return false;
-        }
-        if (!this.applyContinuousLedgerMigration(preview, { isAuthoritativeRemote: true })) return false;
-        this.lastConfirmedCloudRevision = remoteRev;
-        this.lastConfirmedCloudFingerprint = this.computeFinancialFingerprint(this.state);
-        this.lastConfirmedCloudPersistedFingerprint = this.computePersistedStateFingerprint(this.state);
-        this._persistConfirmedCloudRevision(this.lastConfirmedCloudRevision, this.lastConfirmedCloudFingerprint, this.lastConfirmedCloudPersistedFingerprint);
-        this.cloudSyncStatus = 'CONFIRMED';
-        this.checkRollover();
+    _requireConflict(remote) {
+        const existing = this.activeConflict;
+        const wasInConflict = this.cloudSyncStatus === 'CONFLICT';
+        const isNew = !existing || existing.remoteRevision !== (remote.revision || 1) ||
+            !this.arePersistedStatesEqual(existing.remoteState, remote) ||
+            !this.arePersistedStatesEqual(existing.localState, this.state);
+        if (isNew) this.stashConflictState(this.state, remote);
+        this.accountStatus = 'EXISTING_USER';
+        this.cloudSyncStatus = 'CONFLICT';
+        this.syncError = 'Local and cloud records need review before synchronization.';
         this.notifySyncStatus();
-        return true; // signals caller to re-render
+        if ((isNew || !wasInConflict) && typeof app !== 'undefined') app.openConflictResolutionModal?.();
+        return false;
     }
 
-    saveData() {
+    _adoptRemote(remote) {
+        const state = remote.preview.migratedState;
+        this._attachBudgetAccessors(state);
+        state._localSync = {
+            userId: this.currentUserId,
+            kind: 'clean',
+            base: remote.base,
+            localRevision: state.revision,
+            fingerprint: this.computePersistedStateFingerprint(state)
+        };
+        if (!this.applyContinuousLedgerMigration(remote.preview, { isAuthoritativeRemote: true })) return false;
+        this._persistConfirmedCloudRevision(state.revision);
+        localStorage.removeItem(`${this.getActiveStorageKey()}_pending_sync`);
+        const hadConflict = this.activeConflict;
+        this._clearConflict();
+        if (hadConflict && typeof app !== 'undefined') app.closeModal?.('conflict-resolution-modal');
+        this.syncError = null;
+        this.isFirstLoad = false;
+        this.accountStatus = this.isDraftOnboardingConfiguration(state) ||
+            (!state.preferences?.onboardingCompleted && !this.isEstablishedLegacyFinancialData(state))
+            ? 'ONBOARDING_INCOMPLETE' : 'EXISTING_USER';
+        this.cloudSyncStatus = this.accountStatus === 'EXISTING_USER' ? 'CONFIRMED' : 'IDLE';
+        this.notifySyncStatus();
+        return true;
+    }
+
+    _reconcileRemote(remote, rawState) {
+        const lineage = this._localLineage();
+        const confirmed = lineage.kind === 'clean' ? lineage.base : this._pendingBase(lineage);
+        const remoteRevision = Number(remote.base.revision) || 1;
+        const confirmedRevision = Math.max(this.confirmedInSession ? this.lastConfirmedCloudRevision : 0,
+            confirmed ? Number(confirmed.revision) || 1 : 0);
+        if (remoteRevision < confirmedRevision) {
+            if (this.accountStatus === 'UNRESOLVED') {
+                this.accountStatus = 'EXISTING_USER';
+                this._syncFailure('The cloud revision predates this device’s verified copy.');
+            }
+            return false;
+        }
+
+        const local = this._describeRemote(this.state);
+        const sameContent = local && this.arePersistedStatesEqual(local.preview.migratedState, remote.preview.migratedState);
+        if (sameContent && lineage.kind === 'clean' && this._sameBase(lineage.base, remote.base) &&
+            this.confirmedInSession && this.lastConfirmedCloudRevision === remoteRevision &&
+            this.cloudSyncStatus === 'CONFIRMED') return false;
+        if (sameContent || (this.isFirstLoad && lineage.kind === 'ambiguous') ||
+            (lineage.kind === 'clean' && remoteRevision > (Number(lineage.base.revision) || 1))) {
+            const changed = !sameContent || this.state.revision !== remoteRevision;
+            if (!this._adoptRemote(remote)) return this._syncFailure('The cloud snapshot could not be saved locally.');
+            return changed;
+        }
+
+        if (lineage.kind === 'pending' && !this.activeConflict) {
+            const attempt = this._readSyncRecord('_pending_sync');
+            const committedAttempt = attempt?.userId === this.currentUserId &&
+                attempt?.branch === lineage.branch && this._sameBase(attempt?.outbound, remote.base);
+            if (committedAttempt || this._sameBase(confirmed, remote.base)) {
+                this._persistConfirmedCloudRevision(remoteRevision,
+                    this.computeFinancialFingerprint(remote.preview.migratedState), remote.base.fingerprint,
+                    { branch: lineage.branch, base: remote.base });
+                this.accountStatus = 'EXISTING_USER';
+                this.cloudSyncStatus = 'SYNC_PENDING';
+                this.enqueueCloudSync();
+                return false;
+            }
+        }
+
+        return this._requireConflict(rawState);
+    }
+
+    _fetchCloudRow(userId) {
+        const query = supabaseClient.client.from('app_state')
+            .select('user_id, state, updated_at').eq('user_id', userId).maybeSingle();
+        return query.retry ? query.retry(false) : query;
+    }
+
+    syncFromSupabase() {
+        const userId = typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id;
+        if (!userId) return Promise.resolve(false);
+        this.onUserLogin(userId);
+        if (this._pullPromise) return this._pullPromise;
+        const task = this._runCloudOperation(async (isCurrent) => {
+            let initialize = false;
+            let changed = false;
+            try {
+                const { data, error } = await this._fetchCloudRow(userId);
+                if (!isCurrent()) return false;
+                await this._withLocalSyncLock(isCurrent, () => {
+                    const wasInitialized = this.initialSyncDone;
+                    this.initialSyncDone = true;
+                    const fail = (message, allowCached = false) => {
+                        if (!wasInitialized || this.accountStatus === 'UNRESOLVED') {
+                            const lineage = this._localLineage();
+                            this.accountStatus = allowCached && lineage.base &&
+                                this.isEstablishedLegacyFinancialData(this.state) ? 'EXISTING_USER' : 'SYNC_FAILED';
+                        }
+                        this._syncFailure(message);
+                    };
+                    const displayed = this.state;
+                    if (!this._reloadForCloudSync()) return fail('Local financial records could not be loaded.');
+                    changed = displayed !== this.state && !this.arePersistedStatesEqual(displayed, this.state);
+                    if (error) {
+                        if (typeof window !== 'undefined') window.appDiagnostics?.record('syncFromSupabase', error.code || 'SYNC_FETCH_ERROR');
+                        return fail(error.message || 'Cloud records could not be fetched.', true);
+                    }
+                    if (data) {
+                        const remote = data.user_id === userId && this._describeRemote(data.state);
+                        if (!remote) return fail('Cloud financial records failed validation.');
+                        remote.base.updatedAt = data.updated_at;
+                        changed = this._reconcileRemote(remote, data.state) || changed;
+                        return;
+                    }
+
+                    const lineage = this._localLineage();
+                    if (lineage.base || this.lastConfirmedCloudRevision || this.activeConflict || lineage.kind === 'review') {
+                        return fail('Previously confirmed cloud records are missing.');
+                    }
+                    if (this.isEstablishedLegacyFinancialData(this.state)) {
+                        // Only an account-scoped snapshot or a verified legacy import can reach here.
+                        const raw = this._lastStoredState && JSON.parse(this._lastStoredState);
+                        if (!this.state.preferences?.onboardingCompleted ||
+                            (!lineage.mayInitialize && raw?.schemaVersion >= 3)) {
+                            return fail('Local financial records require onboarding review.');
+                        }
+                        initialize = true;
+                    } else {
+                        this.accountStatus = this.isDraftOnboardingConfiguration(this.state)
+                            ? 'ONBOARDING_INCOMPLETE' : 'NEW_USER';
+                        this.cloudSyncStatus = 'IDLE';
+                        this.syncError = null;
+                        this.notifySyncStatus();
+                    }
+                });
+                if (initialize && isCurrent()) {
+                    const pushed = await this._pushCloudSnapshot({ isInitialization: true, allowOnboardingPersist: true }, isCurrent);
+                    if (isCurrent() && this.cloudSyncStatus !== 'CONFLICT') {
+                        this.accountStatus = pushed ? 'EXISTING_USER' : 'SYNC_FAILED';
+                    }
+                }
+                return changed;
+            } catch (error) {
+                if (isCurrent()) {
+                    if (!this.initialSyncDone || this.accountStatus === 'UNRESOLVED') this.accountStatus = 'SYNC_FAILED';
+                    this.initialSyncDone = true;
+                    this._syncFailure(error.message || 'Cloud records could not be fetched.');
+                }
+                return false;
+            }
+        });
+        this._pullPromise = task;
+        const release = () => {
+            if (this._pullPromise === task) this._pullPromise = null;
+        };
+        task.then(release, release);
+        return task;
+    }
+
+    retryPendingSync() {
+        return this.refreshFromCloud();
+    }
+
+    async refreshFromCloud() {
+        if (!this.initialSyncDone || !this.currentUserId || supabaseClient.isRecoveryMode ||
+            ['NEW_USER', 'ONBOARDING_INCOMPLETE', 'PENDING_CLOUD_SYNC'].includes(this.accountStatus)) return;
+        const isCurrent = this._accountGuard();
+        if (this.accountStatus === 'SYNC_FAILED') {
+            await supabaseClient.updateUI?.(false);
+            return;
+        }
+        const changed = await this.syncFromSupabase();
+        if (changed && isCurrent() && typeof app !== 'undefined') {
+            this.checkRollover();
+            app.renderAll?.();
+        }
+    }
+
+    pushToSupabase(options = {}) {
+        if (!this.currentUserId || typeof supabaseClient === 'undefined') return Promise.resolve(false);
+        return this._runCloudOperation(isCurrent => this._pushCloudSnapshot(options, isCurrent));
+    }
+
+    async _pushCloudSnapshot(options, isCurrent) {
+        const userId = this.currentUserId;
+        let outbound;
+        let lineage;
+        let base;
+        let previousStatus;
+        try {
+            await this._withLocalSyncLock(isCurrent, () => {
+                if (!this._reloadForCloudSync() || !this._lastStoredState) return;
+                if ((!this.state.preferences?.onboardingCompleted ||
+                    this.accountStatus === 'SYNC_FAILED') && !options.allowOnboardingPersist) return;
+                if (this.state._haltedMigration || this.migrationError) return;
+                if (options.conflict ? (this.activeConflict !== options.conflict ||
+                    !this.arePersistedStatesEqual(this.state, options.conflict.localState)) : this.activeConflict) return;
+                lineage = this._localLineage();
+                base = options.base || this._pendingBase(lineage);
+                if (!options.isInitialization && (!this._validBase(base) ||
+                    (base.revision === null && !(options.updatedAt || base.updatedAt)))) return;
+
+                outbound = JSON.parse(JSON.stringify(this.state));
+                delete outbound._localSync;
+                outbound.revision = Math.max(Number(outbound.revision) || 1, options.isInitialization ? 1 :
+                    (Number(base.revision) || 1) + 1);
+                const described = this._describeRemote(outbound);
+                if (!described) {
+                    outbound = null;
+                    return;
+                }
+                if (lineage.kind === 'pending' && lineage.branch) {
+                    // Keep evidence of this attempt before the server can commit it.
+                    localStorage.setItem(`${this.getActiveStorageKey()}_pending_sync`, JSON.stringify({
+                        userId, branch: lineage.branch, outbound: described.base
+                    }));
+                }
+                previousStatus = this.cloudSyncStatus;
+                this.cloudSyncStatus = 'SYNCING';
+                this.notifySyncStatus();
+            });
+            if (!isCurrent() || !outbound) return false;
+
+            const table = supabaseClient.client.from('app_state');
+            const body = { state: outbound, updated_at: new Date().toISOString() };
+            let query;
+            if (options.isInitialization) {
+                query = table.insert({ user_id: userId, ...body });
+            } else {
+                query = table.update(body).eq('user_id', userId);
+                query = base.revision === null
+                    ? query.is('state->>revision', null).eq('updated_at', options.updatedAt || base.updatedAt)
+                    : query.eq('state->>revision', base.revision);
+                if (base.revision !== null && options.updatedAt) query = query.eq('updated_at', options.updatedAt);
+            }
+
+            const { data, error } = await query.select('user_id, state, updated_at');
+            if (!isCurrent()) return false;
+            let row = Array.isArray(data) && data.length === 1 ? data[0] : null;
+            if (error || !row) {
+                if (!(options.isInitialization && error?.code === '23505') &&
+                    (error || !Array.isArray(data) || data.length !== 0)) {
+                    return this._syncFailure(error?.message || 'Cloud write returned an invalid acknowledgment.');
+                }
+                const latest = await this._fetchCloudRow(userId);
+                if (!isCurrent()) return false;
+                if (latest.error || !latest.data) return this._syncFailure('Cloud write could not be verified.');
+                row = latest.data;
+            }
+
+            const remote = row.user_id === userId && this._describeRemote(row.state);
+            if (!remote) return this._syncFailure('Cloud write returned an invalid snapshot.');
+            remote.base.updatedAt = row.updated_at;
+            const matches = Number(remote.base.revision) === outbound.revision &&
+                this.arePersistedStatesEqual(row.state, outbound);
+            return await this._withLocalSyncLock(isCurrent, () => {
+                if (!this._reloadForCloudSync()) return this._syncFailure('The current local snapshot could not be verified.');
+                if (!matches) {
+                    if (!error && Array.isArray(data) && data.length === 1) {
+                        return this._syncFailure('Cloud write returned an unexpected snapshot.');
+                    }
+                    if (this._sameBase(base, remote.base)) return this._syncFailure('Cloud write was not confirmed. Retry synchronization.');
+                    return this._requireConflict(row.state);
+                }
+                if (outbound.revision < this.lastConfirmedCloudRevision) {
+                    this.cloudSyncStatus = previousStatus;
+                    this.notifySyncStatus();
+                    return false;
+                }
+                if (this.arePersistedStatesEqual(this.state, outbound)) {
+                    return this._adoptRemote(remote) || this._syncFailure('The confirmed snapshot could not be saved locally.');
+                }
+                // A later local commit can inherit this acknowledgment only on the same mutation branch.
+                const current = this._localLineage();
+                if (current.kind === 'pending' && current.branch === lineage.branch) {
+                    this._persistConfirmedCloudRevision(outbound.revision, this.computeFinancialFingerprint(outbound),
+                        remote.base.fingerprint, { branch: lineage.branch, base: remote.base });
+                }
+                this.cloudSyncStatus = this.activeConflict ? 'CONFLICT' : 'SYNC_PENDING';
+                this.notifySyncStatus();
+                return true;
+            });
+        } catch (error) {
+            return isCurrent() && this._syncFailure(error.message || 'Cloud write failed.');
+        } finally {
+            if (isCurrent() && this.activeConflict) {
+                this.cloudSyncStatus = 'CONFLICT';
+                this.notifySyncStatus();
+            }
+        }
+    }
+
+    applyRealtimeUpdate(remoteState) {
+        // Socket deliveries are notifications. Fetch the current row instead of trusting event order.
+        if (remoteState === undefined) return this.refreshFromCloud();
+        if (this._inExclusiveTransaction || !this.currentUserId) return false;
+        const remote = this._describeRemote(remoteState);
+        if (!remote || !this._reloadForCloudSync()) return false;
+        return this._reconcileRemote(remote, remoteState);
+    }
+
+    saveData({ skipCloudSync = false } = {}) {
         if (this._inExclusiveTransaction) {
             // Context-Aware Persistence Ownership:
             // Mutation is currently executing within an authoritative coordinator transaction (runExclusive).
@@ -2560,8 +2205,9 @@ class StorageManager {
                 this.state.revision = Number(this.state.revision) + 1;
             }
             this.state._updatedAt = new Date().toISOString();
-            if (typeof localStorage !== 'undefined') {
-                localStorage.setItem(this.getActiveStorageKey(), JSON.stringify(this.state));
+            if (!this._saveDataDirect()) {
+                this.reloadAuthoritativeLocalState({ isInitialization: this.isFirstLoad });
+                return false;
             }
             this.broadcastStateChange({
                 type: 'FINANCIAL_STATE_MUTATED',
@@ -2572,8 +2218,8 @@ class StorageManager {
                 timestamp: this.state._updatedAt
             });
             // Serialized cloud synchronization queue
-            if (this.initialSyncDone && typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id) {
-                this.enqueueCloudSync(this.state.revision);
+            if (!skipCloudSync && this.initialSyncDone && typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id) {
+                this.enqueueCloudSync();
             }
             return true;
         } catch (e) {
@@ -2782,88 +2428,19 @@ class StorageManager {
      */
     canonicalizePersistedState(state) {
         if (!state || typeof state !== 'object') return '';
+        const {
+            revision, _updatedAt, _localSync, _haltedMigration, jpTotalBudget, inTotalBudget, ...persisted
+        } = state;
+        const stableJSON = value => JSON.stringify(value, (_, entry) => {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+            return Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]]));
+        });
         try {
-            // 1. Recurring multi-country budgets (stable country sorting)
-            const b = state.budgets || {};
-            const budgetKeys = Object.keys(b).sort();
-            const budgetsPart = budgetKeys.map(k => {
-                const bk = b[k] || {};
-                const bkAmount = (typeof bk.amount !== 'undefined') ? bk.amount : (bk.monthlyTotal || 0);
-                return `${k}:${bk.enabled ? 1 : 0}:${Number(bkAmount || 0)}:${Number(bk.monthlyTotal || 0)}:${bk.rolloverEnabled ? 1 : 0}:${Number(bk.carryover || 0)}`;
-            }).join(';');
-
-            // 2. Wallets collection (sorted by wallet ID)
-            const w = state.wallets || {};
-            const walletKeys = Object.keys(w).sort();
-            const walletsPart = walletKeys.map(k => {
-                const wk = w[k] || {};
-                return `${k}:${wk.name || ''}:${wk.type || ''}:${wk.region || ''}:${Number(wk.balance || 0)}:${wk.currency || ''}:${wk.color || ''}`;
-            }).join(';');
-
-            // 3. Closed months snapshots (sorted chronologically)
-            const c = state.closedMonths || {};
-            const closedKeys = Object.keys(c).sort();
-            const closedPart = closedKeys.map(k => {
-                const ck = c[k] || {};
-                let wsPart = '';
-                if (ck.walletsSnapshot && typeof ck.walletsSnapshot === 'object') {
-                    const wsk = Object.keys(ck.walletsSnapshot).sort();
-                    wsPart = wsk.map(sk => `${sk}:${Number(ck.walletsSnapshot[sk]?.balance || 0)}`).join(',');
-                }
-                return `${k}:${ck.status || ''}:${Number(ck.baseBudget || 0)}:${Number(ck.spent || 0)}:${Number(ck.carryoverPrior || 0)}:${Number(ck.rolloverAdded || 0)}:${Number(ck.JPRolloverAdded || 0)}:${Number(ck.INRolloverAdded || 0)}:${Number(ck.DERolloverAdded || 0)}:[${wsPart}]`;
-            }).join(';');
-
-            // 4. User preferences relevant to application state and accounting
-            const p = state.preferences || {};
-            const pCountries = Array.isArray(p.activeCountries) ? p.activeCountries.slice().sort().join(',') : (Array.isArray(p.countries) ? p.countries.slice().sort().join(',') : '');
-            const prefPart = `${pCountries}:${p.defaultCountry || p.primaryCountry || ''}:${p.onboardingCompleted ? 1 : 0}:${Number(p.onboardingStep || 1)}:${p.tourCompleted ? 1 : 0}:${p.tourDismissed ? 1 : 0}:${p.theme || ''}`;
-
-            // 5. Multi-country categories (sorted by country, then category ID)
-            const cats = state.categories || {};
-            const catCountries = Object.keys(cats).sort();
-            const categoriesPart = catCountries.map(cc => {
-                const list = Array.isArray(cats[cc]) ? cats[cc] : [];
-                const sortedList = list.slice().sort((x, y) => String(x.id || '').localeCompare(String(y.id || '')));
-                return `${cc}:` + sortedList.map(cat => `${cat.id || ''}:${cat.name || ''}:${cat.icon || ''}:${Number(cat.budget || 0)}`).join(',');
-            }).join(';');
-
-            // 6. Loan tracking configuration
-            const l = state.loanConfig || {};
-            const loanPart = `${l.enabled ? 1 : 0}:${l.country || ''}:${l.currency || ''}:${Number(l.totalPrincipal || 0)}:${Number(l.principalLeft || 0)}:${Number(l.emi || 0)}:${Number(l.duesPaid || 0)}:${Number(l.totalDues || 0)}:${Number(l.annualInterestRate || 0)}:${Number(l.emiDrawDate || 7)}`;
-
-            // 7. Authoritative calendar month key
-            const monthPart = state.currentMonthKey || '';
-
-            // 8. Complete transaction ledger (100% of transactions including note, description, and all persisted attributes, sorted deterministically)
-            const txs = Array.isArray(state.transactions) ? state.transactions : [];
-            const sortedTxs = txs.slice().sort((a, b) => {
-                const idCmp = String(a.id || '').localeCompare(String(b.id || ''));
-                if (idCmp !== 0) return idCmp;
-                const dateCmp = String(a.date || '').localeCompare(String(b.date || ''));
-                if (dateCmp !== 0) return dateCmp;
-                const typeCmp = String(a.type || '').localeCompare(String(b.type || ''));
-                if (typeCmp !== 0) return typeCmp;
-                const amtA = Number(a.amount !== undefined ? a.amount : (a.sourceAmount || 0));
-                const amtB = Number(b.amount !== undefined ? b.amount : (b.sourceAmount || 0));
-                if (amtA !== amtB) return amtA - amtB;
-                const noteA = String(a.note ?? a.description ?? '');
-                const noteB = String(b.note ?? b.description ?? '');
-                const noteCmp = noteA.localeCompare(noteB);
-                if (noteCmp !== 0) return noteCmp;
-                const walletCmp = String(a.walletId || a.sourceId || '').localeCompare(String(b.walletId || b.sourceId || ''));
-                if (walletCmp !== 0) return walletCmp;
-                return 0;
-            });
-            const txsPart = `${sortedTxs.length}:` + sortedTxs.map(t => {
-                const note = (t.note ?? t.description ?? '').toString().trim();
-                const amt = Number(t.amount !== undefined ? t.amount : (t.sourceAmount || 0));
-                const catId = t.categoryId || t.category || '';
-                return `${t.id || ''}:${t.type || ''}:${t.date || ''}:${amt}:${t.currency || ''}:${t.region || ''}:${t.walletId || ''}:${catId}:${note}:${t.sourceId || ''}:${t.destId || ''}:${Number(t.sourceAmount || 0)}:${Number(t.destAmount || 0)}:${t.exchangeRate || ''}:${t.sourceCurrency || ''}:${t.destCurrency || ''}`;
-            }).join(';');
-
-            return `B:{${budgetsPart}}|W:{${walletsPart}}|C:{${closedPart}}|P:{${prefPart}}|CAT:{${categoriesPart}}|L:{${loanPart}}|M:${monthPart}|TX:{${txsPart}}`;
-        } catch (e) {
-            console.warn('[Storage] Failed to canonicalize persisted state:');
+            if (Array.isArray(persisted.transactions)) {
+                persisted.transactions = persisted.transactions.map(stableJSON).sort();
+            }
+            return stableJSON(persisted);
+        } catch {
             return '';
         }
     }
@@ -3518,11 +3095,12 @@ class StorageManager {
         return false;
     }
 
-    exportJSON() {
-        const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(this.state, null, 2));
+    exportJSON(state = this.state, filename = 'ExpenseManager_Backup') {
+        const { _localSync, ...portableState } = state;
+        const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(portableState, null, 2));
         const anchor = document.createElement('a');
         anchor.setAttribute("href", dataStr);
-        anchor.setAttribute("download", `ExpenseManager_Backup_${new Date().toISOString().split('T')[0]}.json`);
+        anchor.setAttribute("download", `${filename}_${new Date().toISOString().split('T')[0]}.json`);
         document.body.appendChild(anchor);
         anchor.click();
         anchor.remove();
@@ -3565,8 +3143,10 @@ class StorageManager {
     }
 
     importJSON(file, callback) {
+        const generation = this._accountGeneration;
         const reader = new FileReader();
         reader.onload = async (e) => {
+            if (generation !== this._accountGeneration) return;
             try {
                 const parsed = JSON.parse(e.target.result);
                 const validation = this.validateBackupData(parsed);
@@ -3584,8 +3164,12 @@ class StorageManager {
                     return;
                 }
                 const res = await this.runExclusive(async (state) => {
-                    return this.applyContinuousLedgerMigration(preview);
+                    this.state = preview.migratedState;
+                    this._attachHistoryGetters(this.state);
+                    this._attachBudgetAccessors(this.state);
+                    return true;
                 }, { skipCloudSync: true });
+                if (generation !== this._accountGeneration) return;
                 if (res && res.success !== false) {
                     // Reset confirmed cloud metadata so imported data does not falsely claim cloud confirmation
                     // and will never automatically overwrite newer cloud data without explicit conflict review
@@ -4088,13 +3672,20 @@ class StorageManager {
      * @returns {Promise<{localSaved: boolean, cloudSynced: boolean, accountStatus: string, cloudSyncStatus: string, error?: string}>}
      */
     async markOnboardingCompleted(completed = true, options = {}) {
+        const isCurrent = this._accountGuard();
         const isComplete = Boolean(completed);
 
-        // 1. Safely persist local configuration first
-        this.updatePreferences({
+        // The launch gate owns the first cloud attempt.
+        const previousPreferences = this.getPreferences();
+        this.state.preferences = {
+            ...previousPreferences,
             onboardingCompleted: isComplete,
             onboardingStep: isComplete ? 4 : 1
-        });
+        };
+        if (!this.saveData({ skipCloudSync: true })) {
+            this.state.preferences = previousPreferences;
+            return { localSaved: false, cloudSynced: false, error: 'The setup could not be saved locally.' };
+        }
 
         if (!isComplete) {
             this.accountStatus = 'ONBOARDING_INCOMPLETE';
@@ -4124,13 +3715,15 @@ class StorageManager {
         }
 
         // 3. Attempt cloud synchronization
-        const isInit = this.isFirstLoad || !this.lastConfirmedCloudRevision;
+        const base = this._pendingBase(this._localLineage());
+        const isInit = !base && !this.lastConfirmedCloudRevision;
         const pushSuccess = await this.pushToSupabase({
             allowOnboardingPersist: true,
             isInitialization: isInit,
-            expectedRemoteRevision: !isInit ? this.lastConfirmedCloudRevision : undefined
+            base
         });
-        if (pushSuccess) {
+        if (!isCurrent()) return { localSaved: true, cloudSynced: false, error: 'The active account changed.' };
+        if (pushSuccess && this.cloudSyncStatus === 'CONFIRMED') {
             this.accountStatus = 'EXISTING_USER';
             this.cloudSyncStatus = 'CONFIRMED';
             this.syncError = null;
@@ -4143,7 +3736,7 @@ class StorageManager {
         } else {
             // Local configuration remains completely safe in localStorage!
             this.accountStatus = 'SYNC_FAILED';
-            this.cloudSyncStatus = 'FAILED';
+            if (!this.activeConflict) this.cloudSyncStatus = 'FAILED';
             return {
                 localSaved: true,
                 cloudSynced: false,
@@ -4169,14 +3762,17 @@ class StorageManager {
             };
         }
 
+        const isCurrent = this._accountGuard();
         this.cloudSyncStatus = 'SYNCING';
-        const isInitRetry = this.isFirstLoad || !this.lastConfirmedCloudRevision;
+        const base = this._pendingBase(this._localLineage());
+        const isInitRetry = !base && !this.lastConfirmedCloudRevision;
         const pushSuccess = await this.pushToSupabase({
             allowOnboardingPersist: true,
             isInitialization: isInitRetry,
-            expectedRemoteRevision: !isInitRetry ? this.lastConfirmedCloudRevision : undefined
+            base
         });
-        if (pushSuccess) {
+        if (!isCurrent()) return { success: false, error: 'The active account changed.' };
+        if (pushSuccess && this.cloudSyncStatus === 'CONFIRMED') {
             this.accountStatus = 'EXISTING_USER';
             this.cloudSyncStatus = 'CONFIRMED';
             this.syncError = null;
@@ -4187,7 +3783,7 @@ class StorageManager {
             };
         } else {
             this.accountStatus = 'SYNC_FAILED';
-            this.cloudSyncStatus = 'FAILED';
+            if (!this.activeConflict) this.cloudSyncStatus = 'FAILED';
             return {
                 success: false,
                 accountStatus: this.accountStatus,

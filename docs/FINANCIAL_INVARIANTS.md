@@ -37,4 +37,6 @@ All changes touching `js/wallet.js`, `js/storage.js`, `js/country-config.js`, or
 ## 6. Atomic Persistence & Sync Conflict Safety
 - Schema migrations and mutations persist to `localStorage` before committing live references; failures roll back in-memory state (`rollbackState()`) with accessors preserved.
 - Cloud push (`pushToSupabase()`) defers while `preferences.onboardingCompleted !== true` so incomplete onboarding drafts never pollute cloud rows.
-- Confirmed cloud state is authoritative; genuine pending unpushed local edits (`localRev > lastConfirmedCloudRevision`) must never be silently discarded without explicit conflict resolution and local archival backup.
+- Persist account-scoped provenance and the snapshot in a single local write. A matching clean record permits adoption of a newer cloud snapshot. Pending mutations carry their confirmed base. Missing or incomplete provenance requires exact content reconciliation or explicit review.
+- Writes are conditional on the verified cloud revision. For legacy rows without a JSON revision, match both a null revision and the observed row timestamp. A zero-row result requires a fresh read. Acknowledge only the matching outbound snapshot and keep later local mutations pending.
+- Retain pending and ambiguous snapshots through disconnects, reloads, and conflicts. Archive the replaced side before applying an explicit resolution. Realtime notifications trigger an account-scoped pull and cannot directly replace persisted data.

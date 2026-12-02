@@ -8,7 +8,7 @@ Comprehensive automated test suite covering:
 3. Pure Transfer Preview & Interactive Live Preview Card DOM Verification.
 4. Independent Multi-Country Budget Rollover Engine (JP, IN, DE carryover, cushion badge, month close snapshot).
 5. Wallet Rendering & Event Security (XSS prevention, special characters, data-wallet-id event delegation).
-6. Financial Ledger Invariants & Production Fixture Safety (116 transactions, exact balances).
+6. Financial Ledger Invariants & Synthetic Legacy Fixture Safety (116 transactions, exact balances).
 """
 
 import os
@@ -38,10 +38,7 @@ CSS_STYLE_PATH = os.path.abspath('css/style.css')
 APP_JS_PATH = os.path.abspath('js/app.js')
 WALLET_JS_PATH = os.path.abspath('js/wallet.js')
 STORAGE_JS_PATH = os.path.abspath('js/storage.js')
-EXPORT_PATH = '/home/tharunkumaark/Downloads/ExpenseManager_Production_Export_2026-11-16.json'
-if not os.path.exists(EXPORT_PATH) and os.path.exists('/tmp/ExpenseManager_Production_Export_2026-11-16.json'):
-    EXPORT_PATH = '/tmp/ExpenseManager_Production_Export_2026-11-16.json'
-SCREENSHOT_DIR = os.path.abspath('scratch')
+
 
 async def run_phase5_tests():
     print("=" * 80)
@@ -111,6 +108,7 @@ async def run_phase5_tests():
     # 2. Launch Headless Chrome for Live Dynamic DOM Execution
     # -------------------------------------------------------------------------
     profile_dir = f'/tmp/phase5_financial_profile_{int(time.time())}'
+    screenshot_dir = profile_dir
     port = 9550
     cmd = [
         CHROME_BIN,
@@ -159,7 +157,7 @@ async def run_phase5_tests():
                 res = await send("Page.captureScreenshot", {"format": "png"})
                 if res and 'data' in res:
                     img_data = base64.b64decode(res['data'])
-                    out_path = os.path.join(SCREENSHOT_DIR, filename)
+                    out_path = os.path.join(screenshot_dir, filename)
                     with open(out_path, 'wb') as f:
                         f.write(img_data)
                     print(f"  [📸 Screenshot Captured] {out_path}")
@@ -174,12 +172,6 @@ async def run_phase5_tests():
                     break
                 await asyncio.sleep(0.1)
 
-            # Load production fixture data
-            prod_fixture_json = "{}"
-            if os.path.exists(EXPORT_PATH):
-                with open(EXPORT_PATH, 'r', encoding='utf-8') as f:
-                    prod_fixture_json = json.dumps(json.load(f))
-
             test_script = f"""
             (async () => {{
                 const results = {{ checks: [] }};
@@ -187,11 +179,9 @@ async def run_phase5_tests():
                     results.checks.push({{ id, title, pass: Boolean(condition), details: String(details) }});
                 }}
 
-                const prodData = {prod_fixture_json};
 
                 // Helper to initialize clean authenticated state with tri-country wallets
                 function setupCleanTestState() {{
-                    window.localStorage.clear();
                     storage.state = JSON.parse(JSON.stringify(defaultState));
                     storage.state.preferences = {{
                         version: 1,
@@ -238,7 +228,7 @@ async def run_phase5_tests():
                 // 1. DOMESTIC TRANSFERS (SAME CURRENCY)
                 // =========================================================================
                 // Test 1.1: JPY-JPY Domestic Transfer
-                const resTransferJP = walletManager.transfer('JP Bank', 'JP Cash', 20000, 'ATM withdrawal', '2026-11-05');
+                const resTransferJP = await walletManager.transfer('JP Bank', 'JP Cash', 20000, 'ATM withdrawal', '2026-11-05');
                 assert('T1-01', 'JPY-JPY domestic transfer executes successfully', resTransferJP === true);
                 assert('T1-02', 'JPY Source wallet debited exactly', storage.state.wallets['JP Bank'].balance === 280000);
                 assert('T1-03', 'JPY Dest wallet credited exactly', storage.state.wallets['JP Cash'].balance === 70000);
@@ -247,40 +237,40 @@ async def run_phase5_tests():
                 assert('T1-04', 'Transfer transaction recorded in ledger', txJP && txJP.amount === 20000 && txJP.currency === '¥');
 
                 // Test 1.2: INR-INR Domestic Transfer with 2 decimal places
-                const resTransferIN = walletManager.transfer('IN Bank', 'IN Cash', 4500.50, 'Cash for groceries', '2026-11-06');
+                const resTransferIN = await walletManager.transfer('IN Bank', 'IN Cash', 4500.50, 'Cash for groceries', '2026-11-06');
                 assert('T1-05', 'INR-INR domestic transfer with 2 decimals executes', resTransferIN === true);
                 assert('T1-06', 'INR Source wallet debited with precision', Math.abs(storage.state.wallets['IN Bank'].balance - 115499.50) < 1e-6);
                 assert('T1-07', 'INR Dest wallet credited with precision', Math.abs(storage.state.wallets['IN Cash'].balance - 19500.50) < 1e-6);
 
                 // Test 1.3: EUR-EUR Domestic Transfer
-                const resTransferDE = walletManager.transfer('DE Checking', 'DE Savings', 1500.75, 'Savings transfer', '2026-11-07');
+                const resTransferDE = await walletManager.transfer('DE Checking', 'DE Savings', 1500.75, 'Savings transfer', '2026-11-07');
                 assert('T1-08', 'EUR-EUR domestic transfer with 2 decimals executes', resTransferDE === true);
                 assert('T1-09', 'EUR Source wallet debited with precision', Math.abs(storage.state.wallets['DE Checking'].balance - 2499.25) < 1e-6);
                 assert('T1-10', 'EUR Dest wallet credited with precision', Math.abs(storage.state.wallets['DE Savings'].balance - 11500.75) < 1e-6);
 
                 // Test 1.4: Validation - same wallet rejected
-                const resSame = walletManager.transfer('JP Bank', 'JP Bank', 5000, 'Self transfer');
+                const resSame = await walletManager.transfer('JP Bank', 'JP Bank', 5000, 'Self transfer');
                 assert('T1-11', 'Same wallet transfer rejected', resSame === false);
 
                 // Test 1.5: Validation - cross currency rejected on domestic transfer
-                const resCross = walletManager.transfer('JP Bank', 'IN Bank', 5000, 'Cross currency transfer');
+                const resCross = await walletManager.transfer('JP Bank', 'IN Bank', 5000, 'Cross currency transfer');
                 assert('T1-12', 'Cross-currency transfer rejected in domestic transfer method', resCross === false);
 
                 // Test 1.6: Validation - decimal precision rules
-                const resJpyDec = walletManager.transfer('JP Bank', 'JP Cash', 500.75, 'Invalid decimal on JPY');
+                const resJpyDec = await walletManager.transfer('JP Bank', 'JP Cash', 500.75, 'Invalid decimal on JPY');
                 assert('T1-13', 'JPY domestic transfer rejects floating decimals', resJpyDec === false);
 
-                const resInrDec3 = walletManager.transfer('IN Bank', 'IN Cash', 50.125, '3 decimals on INR');
+                const resInrDec3 = await walletManager.transfer('IN Bank', 'IN Cash', 50.125, '3 decimals on INR');
                 assert('T1-14', 'INR domestic transfer rejects >2 decimal places', resInrDec3 === false);
 
-                const resEurDec3 = walletManager.transfer('DE Checking', 'DE Savings', 25.999, '3 decimals on EUR');
+                const resEurDec3 = await walletManager.transfer('DE Checking', 'DE Savings', 25.999, '3 decimals on EUR');
                 assert('T1-15', 'EUR domestic transfer rejects >2 decimal places', resEurDec3 === false);
 
                 // Test 1.7: Reversal on delete
                 const balBeforeDelSrc = storage.state.wallets['JP Bank'].balance;
                 const balBeforeDelDst = storage.state.wallets['JP Cash'].balance;
                 const delTxId = txJP.id;
-                const delRes = walletManager.deleteTransaction(delTxId);
+                const delRes = await walletManager.deleteTransaction(delTxId);
                 const balAfterDelSrc = storage.state.wallets['JP Bank'].balance;
                 const balAfterDelDst = storage.state.wallets['JP Cash'].balance;
                 assert('T1-16', 'Transfer transaction deletion succeeds', delRes === true);
@@ -293,7 +283,7 @@ async def run_phase5_tests():
                 setupCleanTestState();
 
                 // Test 2.1: JPY -> INR (e.g. ¥100,000 -> ₹55,000)
-                const resJpyInr = walletManager.remittance('JP Bank', 'IN Bank', 100000, 55000, 'Support family', '2026-11-08');
+                const resJpyInr = await walletManager.remittance('JP Bank', 'IN Bank', 100000, 55000, 'Support family', '2026-11-08');
                 assert('T2-01', 'JPY -> INR international transfer succeeds', resJpyInr === true);
                 assert('T2-02', 'JPY Source debited exact sent amount', storage.state.wallets['JP Bank'].balance === 200000);
                 assert('T2-03', 'INR Dest credited exact received amount', storage.state.wallets['IN Bank'].balance === 175000);
@@ -301,51 +291,51 @@ async def run_phase5_tests():
                 assert('T2-04', 'Effective rate computed accurately for JPY -> INR', txJpyInr && txJpyInr.exchangeRate === '0.550000');
 
                 // Test 2.2: INR -> JPY (e.g. ₹55,000 -> ¥99,500)
-                const resInrJpy = walletManager.remittance('IN Bank', 'JP Bank', 55000, 99500, 'Return funds', '2026-11-09');
+                const resInrJpy = await walletManager.remittance('IN Bank', 'JP Bank', 55000, 99500, 'Return funds', '2026-11-09');
                 assert('T2-05', 'INR -> JPY international transfer succeeds', resInrJpy === true);
                 assert('T2-06', 'INR Source debited exact sent amount', storage.state.wallets['IN Bank'].balance === 120000);
                 assert('T2-07', 'JPY Dest credited exact received amount', storage.state.wallets['JP Bank'].balance === 299500);
 
                 // Test 2.3: JPY -> EUR (e.g. ¥160,000 -> €1,000.50)
-                const resJpyEur = walletManager.remittance('JP Bank', 'DE Checking', 160000, 1000.50, 'Tuition payment', '2026-11-10');
+                const resJpyEur = await walletManager.remittance('JP Bank', 'DE Checking', 160000, 1000.50, 'Tuition payment', '2026-11-10');
                 assert('T2-08', 'JPY -> EUR international transfer succeeds', resJpyEur === true);
                 assert('T2-09', 'JPY Source debited exact sent amount', storage.state.wallets['JP Bank'].balance === 139500);
                 assert('T2-10', 'EUR Dest credited exact received amount', Math.abs(storage.state.wallets['DE Checking'].balance - 5000.50) < 1e-6);
 
                 // Test 2.4: EUR -> JPY (e.g. €1,000 -> ¥159,800)
-                const resEurJpy = walletManager.remittance('DE Checking', 'JP Bank', 1000, 159800, 'Living expense refund', '2026-11-11');
+                const resEurJpy = await walletManager.remittance('DE Checking', 'JP Bank', 1000, 159800, 'Living expense refund', '2026-11-11');
                 assert('T2-11', 'EUR -> JPY international transfer succeeds', resEurJpy === true);
                 assert('T2-12', 'EUR Source debited exact sent amount', Math.abs(storage.state.wallets['DE Checking'].balance - 4000.50) < 1e-6);
                 assert('T2-13', 'JPY Dest credited exact received amount', storage.state.wallets['JP Bank'].balance === 299300);
 
                 // Test 2.5: INR -> EUR (e.g. ₹90,000 -> €980.25)
-                const resInrEur = walletManager.remittance('IN Bank', 'DE Checking', 90000, 980.25, 'Consulting transfer', '2026-11-12');
+                const resInrEur = await walletManager.remittance('IN Bank', 'DE Checking', 90000, 980.25, 'Consulting transfer', '2026-11-12');
                 assert('T2-12', 'INR -> EUR international transfer succeeds', resInrEur === true);
                 assert('T2-13', 'INR Source debited exact sent amount', storage.state.wallets['IN Bank'].balance === 30000);
                 assert('T2-14', 'EUR Dest credited exact received amount', Math.abs(storage.state.wallets['DE Checking'].balance - 4980.75) < 1e-6);
 
                 // Test 2.6: EUR -> INR (e.g. €500 -> ₹45,500.50)
-                const resEurInr = walletManager.remittance('DE Checking', 'IN Bank', 500, 45500.50, 'Support payment', '2026-11-13');
+                const resEurInr = await walletManager.remittance('DE Checking', 'IN Bank', 500, 45500.50, 'Support payment', '2026-11-13');
                 assert('T2-15', 'EUR -> INR international transfer succeeds', resEurInr === true);
                 assert('T2-16', 'EUR Source debited exact sent amount', Math.abs(storage.state.wallets['DE Checking'].balance - 4480.75) < 1e-6);
                 assert('T2-17', 'INR Dest credited exact received amount', Math.abs(storage.state.wallets['IN Bank'].balance - 75500.50) < 1e-6);
 
                 // Test 2.7: International Validation - same currency rejected
-                const resRemSameCur = walletManager.remittance('JP Bank', 'JP Cash', 10000, 10000, 'Same currency remittance');
+                const resRemSameCur = await walletManager.remittance('JP Bank', 'JP Cash', 10000, 10000, 'Same currency remittance');
                 assert('T2-18', 'International transfer rejects same currency accounts', resRemSameCur === false);
 
                 // Test 2.8: Precision validation on international transfer
-                const resRemJpyDec = walletManager.remittance('JP Bank', 'DE Checking', 1000.5, 6.25, 'JPY decimal sent');
+                const resRemJpyDec = await walletManager.remittance('JP Bank', 'DE Checking', 1000.5, 6.25, 'JPY decimal sent');
                 assert('T2-19', 'International transfer rejects invalid JPY sent precision', resRemJpyDec === false);
 
-                const resRemEurDec3 = walletManager.remittance('DE Checking', 'JP Bank', 50.123, 8000, 'EUR 3 decimal sent');
+                const resRemEurDec3 = await walletManager.remittance('DE Checking', 'JP Bank', 50.123, 8000, 'EUR 3 decimal sent');
                 assert('T2-20', 'International transfer rejects invalid EUR sent precision (>2 dec)', resRemEurDec3 === false);
 
                 // Test 2.9: Reversal on international transfer delete
                 const txToDelete = storage.state.transactions.find(t => t.type === 'remittance' && t.sourceId === 'DE Checking' && t.destId === 'IN Bank');
                 const deBalPre = storage.state.wallets['DE Checking'].balance;
                 const inBalPre = storage.state.wallets['IN Bank'].balance;
-                const delRemRes = walletManager.deleteTransaction(txToDelete.id);
+                const delRemRes = await walletManager.deleteTransaction(txToDelete.id);
                 assert('T2-21', 'International transfer deletion succeeds', delRemRes === true);
                 assert('T2-22', 'EUR Source wallet balance restored (+€500)', Math.abs(storage.state.wallets['DE Checking'].balance - (deBalPre + 500)) < 1e-6);
                 assert('T2-23', 'INR Dest wallet balance reverted (-₹45,500.50)', Math.abs(storage.state.wallets['IN Bank'].balance - (inBalPre - 45500.50)) < 1e-6);
@@ -369,20 +359,20 @@ async def run_phase5_tests():
                 assert('T3-06', 'Remittance preview formats effective rate chip string', prevRem.effectiveRate === 0.00625 && prevRem.rateFormatted.includes('1 ¥ ='));
 
                 // Test 3.3: updateTransaction atomic rollback safety on invalid edit
-                const origTxRes = walletManager.transfer('JP Bank', 'JP Cash', 15000, 'Original transfer', '2026-11-14');
+                const origTxRes = await walletManager.transfer('JP Bank', 'JP Cash', 15000, 'Original transfer', '2026-11-14');
                 const testTx = storage.state.transactions[0];
                 const srcBalBeforeEdit = storage.state.wallets['JP Bank'].balance;
                 const dstBalBeforeEdit = storage.state.wallets['JP Cash'].balance;
 
                 // Attempt invalid update (e.g. invalid precision decimal on JPY)
-                const invalidUpdateRes = walletManager.updateTransaction(testTx.id, {{ amount: 20000.50 }});
+                const invalidUpdateRes = await walletManager.updateTransaction(testTx.id, {{ amount: 20000.50 }});
                 assert('T3-07', 'Invalid transaction update is rejected', invalidUpdateRes === false);
                 assert('T3-08', 'Source wallet balance unchanged after failed update', storage.state.wallets['JP Bank'].balance === srcBalBeforeEdit);
                 assert('T3-09', 'Dest wallet balance unchanged after failed update', storage.state.wallets['JP Cash'].balance === dstBalBeforeEdit);
                 assert('T3-10', 'Original transaction amount untouched after failed update', testTx.amount === 15000);
 
                 // Attempt valid update
-                const validUpdateRes = walletManager.updateTransaction(testTx.id, {{ amount: 25000 }});
+                const validUpdateRes = await walletManager.updateTransaction(testTx.id, {{ amount: 25000 }});
                 assert('T3-11', 'Valid transaction update succeeds', validUpdateRes === true);
                 assert('T3-12', 'Source wallet debited for additional 10000', storage.state.wallets['JP Bank'].balance === srcBalBeforeEdit - 10000);
                 assert('T3-13', 'Dest wallet credited for additional 10000', storage.state.wallets['JP Cash'].balance === dstBalBeforeEdit + 10000);
@@ -400,17 +390,17 @@ async def run_phase5_tests():
 
                 // Add expenses in November:
                 // JP: spent 75,000 (unspent 25,000)
-                walletManager.addExpense('JP Bank', 'food', 75000, 'Groceries & Dining', '2026-11-15');
+                await walletManager.addExpense('JP Bank', 'food', 75000, 'Groceries & Dining', '2026-11-15');
                 // IN: spent 60,000 (overspent by 10,000 -> rollover should be 0, never negative)
-                walletManager.addExpense('IN Bank', 'rent', 60000, 'House Rent', '2026-11-16');
+                await walletManager.addExpense('IN Bank', 'rent', 60000, 'House Rent', '2026-11-16');
                 // DE: spent 1,800 (unspent 700, but rollover disabled -> rollover should be 0)
-                walletManager.addExpense('DE Checking', 'living', 1800, 'Supermarket', '2026-11-17');
+                await walletManager.addExpense('DE Checking', 'living', 1800, 'Supermarket', '2026-11-17');
 
                 assert('T4-01', 'Initial JP carryover is 0', storage.getCarryover('JP') === 0);
                 assert('T4-02', 'Initial JP total available is base monthlyTotal (100,000)', storage.getTotalAvailableBudget('JP') === 100000);
 
                 // Close month
-                storage.closeCurrentMonth('Monthly Audit Close');
+                await storage.closeCurrentMonth('Monthly Audit Close', '2026-11');
                 assert('T4-03', 'Closed month 2026-11 recorded in closedMonths', Boolean(storage.state.closedMonths['2026-11']));
                 const closedSnap = storage.state.closedMonths['2026-11'];
                 assert('T4-04', 'Snapshot records JP base budget', closedSnap.JPTotalBudget === 100000);
@@ -430,16 +420,16 @@ async def run_phase5_tests():
                 // In December 2026:
                 storage.state.currentMonthKey = '2026-12';
                 // Spend 110,000 in December:
-                walletManager.addExpense('JP Bank', 'travel', 110000, 'Year end holiday', '2026-12-20');
+                await walletManager.addExpense('JP Bank', 'travel', 110000, 'Year end holiday', '2026-12-20');
                 // Total available was 125,000. Spent 110,000. Unspent = 15,000.
-                storage.closeCurrentMonth('December Close');
+                await storage.closeCurrentMonth('December Close', '2026-12');
                 const decSnap = storage.state.closedMonths['2026-12'];
                 assert('T4-14', 'December snapshot prior carryover is 25,000', decSnap.JPCarryoverPrior === 25000);
                 assert('T4-15', 'December rollover correctly carries remaining 15,000 cushion', decSnap.JPRolloverAdded === 15000);
                 assert('T4-16', 'January carryover is 15,000', storage.getCarryover('JP') === 15000);
 
                 // Test disabling rollover wipes carryover safely
-                storage.setBudgetEnabled('JP', true, 100000, false);
+                await storage.setBudgetEnabled('JP', true, 100000, false);
                 assert('T4-17', 'Disabling rollover resets carryover to 0', storage.getCarryover('JP') === 0);
                 assert('T4-18', 'Total available returns to base budget', storage.getTotalAvailableBudget('JP') === 100000);
 
@@ -490,18 +480,34 @@ async def run_phase5_tests():
                 app.openWalletFocus = origOpenFocus;
 
                 // =========================================================================
-                // 6. PRODUCTION FIXTURE GUARANTEE & HISTORICAL LEDGER SAFETY
+                // 6. SYNTHETIC LEGACY FIXTURE & HISTORICAL LEDGER SAFETY
                 // =========================================================================
-                if (prodData && prodData.transactions) {{
-                    const sProd = new StorageManager();
-                    const prev = sProd.previewContinuousLedgerMigration(prodData);
-                    assert('T6-01', 'Production fixture migration succeeds', prev.success === true);
-                    assert('T6-02', 'Exact 116 transactions preserved', prev.migratedState.transactions.length === 116);
-                    assert('T6-03', 'All 6 wallets preserved', Object.keys(prev.migratedState.wallets).length === 6);
-                    assert('T6-04', 'Historical July 31 transaction (1785519182944) preserved', prev.migratedState.transactions.some(t => String(t.id) === '1785519182944'));
-                    assert('T6-05', 'Historical October 31 transactions preserved', prev.migratedState.transactions.some(t => String(t.id) === '1793462624420'));
-                    assert('T6-06', 'Budgets initialized with carryover: 0', prev.migratedState.budgets.JP.carryover === 0 && prev.migratedState.budgets.IN.carryover === 0);
+                setupCleanTestState();
+                const legacy = JSON.parse(JSON.stringify(storage.state));
+                legacy.schemaVersion = 2;
+                delete legacy.budgets;
+                delete legacy.closedMonths;
+
+                function archivedExpense(id, date) {{
+                    return {{ id, date, type: 'expense', walletId: 'JP Cash', region: 'JP', currency: '¥', amount: 100 }};
                 }}
+
+                legacy.transactions = Array.from({{ length: 114 }}, (_, i) =>
+                    archivedExpense(`synthetic-${{i}}`, '2026-11-15'));
+                legacy.history = [
+                    {{ monthKey: '2026-07', transactions: [archivedExpense('synthetic-july', '2026-07-31')] }},
+                    {{ monthKey: '2026-10', transactions: [archivedExpense('synthetic-october', '2026-10-31')] }}
+                ];
+
+                const prev = storage.previewContinuousLedgerMigration(legacy);
+                const migrated = prev.migratedState;
+                assert('T6-01', 'Synthetic legacy fixture migration succeeds', prev.success === true);
+                assert('T6-02', 'Exact 116 transactions preserved', migrated?.transactions.length === 116);
+                assert('T6-03', 'All 6 wallets and their balances preserved', Object.keys(migrated?.wallets || {{}}).length === 6 &&
+                    Object.entries(legacy.wallets).every(([id, wallet]) => migrated.wallets[id]?.balance === wallet.balance));
+                assert('T6-04', 'Historical July 31 transaction preserved', migrated?.transactions.some(t => t.id === 'synthetic-july'));
+                assert('T6-05', 'Historical October 31 transaction preserved', migrated?.transactions.some(t => t.id === 'synthetic-october'));
+                assert('T6-06', 'Budgets initialized with carryover: 0', migrated?.budgets.JP.carryover === 0 && migrated?.budgets.IN.carryover === 0);
 
                 return results;
             }})();
@@ -543,7 +549,6 @@ async def run_phase5_tests():
             ui_script = """
             (() => {
                 // Prepare clean tri-country state with rollover cushion for screenshots
-                window.localStorage.clear();
                 storage.state = JSON.parse(JSON.stringify(defaultState));
                 storage.state.preferences = {
                     version: 1,

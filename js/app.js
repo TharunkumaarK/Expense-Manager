@@ -2945,9 +2945,9 @@ class App {
         if (!previewContainer) return;
 
         const reader = new FileReader();
-        const accountId = storage.currentUserId;
+        const generation = storage._accountGeneration;
         reader.onload = (e) => {
-            if (storage.currentUserId !== accountId || event.target.files?.[0] !== file) return;
+            if (storage._accountGeneration !== generation || event.target.files?.[0] !== file) return;
             try {
                 const parsed = JSON.parse(e.target.result);
                 const validation = storage.validateBackupData(parsed);
@@ -2998,6 +2998,7 @@ class App {
 
         try {
             const backupToRestore = this._pendingRestoreData;
+            const generation = storage._accountGeneration;
             const res = await storage.runExclusive(async (state) => {
                 const preview = storage.previewContinuousLedgerMigration(backupToRestore);
                 if (!preview.success) {
@@ -3009,6 +3010,7 @@ class App {
                 storage.state = migrated;
                 return true;
             }, { skipCloudSync: true });
+            if (storage._accountGeneration !== generation) return;
 
             if (res && res.success !== false) {
                 this._pendingRestoreData = null;

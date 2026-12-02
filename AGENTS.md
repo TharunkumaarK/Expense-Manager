@@ -63,3 +63,18 @@ Check and follow the project workflow skills in `.agents/skills/`:
 - `.agents/skills/release-readiness-verification/SKILL.md`
 
 See `docs/` for architecture (`docs/ARCHITECTURE.md`), financial invariants (`docs/FINANCIAL_INVARIANTS.md`), the active production issue register (`docs/PRODUCTION_BACKLOG.md`), QA commands (`docs/TESTING_AND_QA.md`), and release gates (`docs/RELEASE_CHECKLIST.md`).
+
+## 7. Context and Execution Efficiency
+
+- Inspect only files and documentation relevant to the current task.
+- Locate exact symbols and call sites using targeted searches before reading large files.
+- Do not perform full-repository audits unless explicitly requested.
+- Load only the project skills required for the current implementation.
+- Reuse existing utilities, architecture, fixtures, and regression tests.
+- Avoid reading generated bundles, dependency directories, historical reports, and obsolete scratch files unless directly necessary.
+- Run targeted regression tests during implementation and the broader QA suite at the final integration checkpoint.
+- Inspect relevant failure excerpts rather than repeatedly loading complete test logs.
+- Do not perform unrelated refactoring or speculative optimization.
+- Prioritize correctness, financial integrity, and security over minimizing token consumption when they conflict.
+- Report changed files, actual test results, unresolved blockers, and necessary owner actions concisely.
+- Stop when the defined acceptance criteria are satisfied. Do not initiate additional optimization cycles.

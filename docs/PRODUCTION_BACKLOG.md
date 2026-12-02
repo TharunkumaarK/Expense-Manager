@@ -15,12 +15,12 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 - **Remaining Gap:** Real email delivery / SMTP rate limits and clicking live confirmation links must still be verified by the owner against dev Supabase / Netlify preview deployment.
 
 ### PROD-002 — False cross-device synchronization conflicts
+
 - **Priority:** P0
-- **Status:** Confirmed - Open
-- **Affected Modules:** `js/storage.js` (`syncFromSupabase`, `lastConfirmedCloudRevision`, `arePersistedStatesEqual`, `enqueueCloudSync`), `js/app.js` (`openConflictResolutionModal`)
-- **Risk:** Opening a second clean/stale device after recording transactions on a primary device can trigger `#conflict-resolution-modal` (specifically when local established/legacy state revision/content heuristics trigger Case C/D) instead of silently adopting authoritative newer confirmed cloud state.
-- **Verification Status:** Multi-context Playwright harness (`tests/e2e/sync.spec.js`) tests fresh device load, stale clean device sync, cross-context updates, reconnect, pending edits, and real conflict divergence against controlled remote fixtures. Real multi-device Supabase integration remains opt-in under `tests/integration/`.
-- **Acceptance Criteria:** A clean device with no unpushed local mutations automatically adopts newer confirmed cloud state without showing conflict modals; genuine concurrent divergent mutations still stash conflict backups and prompt user resolution; zero silent data loss.
+- **Status:** Fixed in deterministic Phase 2B.1 coverage. Live development Supabase verification remains pending.
+- **Reproduction:** Removing the phone's standalone confirmation metadata caused the old pull to treat its unchanged cache as a local edit when the cloud advanced. The simulation establishes this failure mode. The original production incident's exact cause remains unverified.
+- **Resolution:** Persist account-scoped snapshot provenance with local data. Use verified cloud bases for conditional writes, reconcile identical content, and preserve ambiguous or divergent snapshots for review. Realtime deliveries and foreground or reconnect events pull the current row.
+- **Compatibility:** An older cache with incomplete provenance can reconcile when its content matches the cloud. Divergent older snapshots without verified lineage still require review.
 
 ### PROD-003 — Onboarding account customization modal is invisible
 - **Priority:** P0
@@ -85,3 +85,23 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 - **Risk:** Users encountering an ordinary missed-month transition face opaque accounting jargon ("Unfinalized Accounting Period", "Review Missed Months / Continue Previous / Start Fresh", sparse numeric columns) instead of a clear explanation of prior budget, actual spending, unused budget, carry-forward decision, and resulting new-month available budget.
 - **Verification Status:** Regression assertions in `tests/e2e/closing-recovery.spec.js` confirm read-only preview non-mutation, rollover math boundaries, budgeting-disabled country handling, and UI state behavior.
 - **Acceptance Criteria:** Plain-language transition UX clearly surfacing previous available budget, actual spent, unused difference, carry-forward choice, and resulting available budget while preserving exact rollover invariants and explicit confirmation.
+
+
+### PROD-011 — Onboarding exit and draft management
+
+- **Priority:** P1
+- **Status:** Open for Phase 2B.2.
+- Every onboarding step must offer **Save & exit**, **Discard & exit**, and **Continue setup**.
+- **Save & exit** preserves the authenticated user's incomplete local draft, safely ends the session, and resumes the saved step at next login.
+- **Discard & exit** explicitly confirms deletion, removes only the current user's incomplete onboarding configuration from local storage and Supabase if present, prevents stale writes from recreating it, and safely ends the session. Next login starts at Step 1.
+- The registered authentication account, established financial records, and other users' data must remain intact. Cloud deletion requires authorization and verification. If it requires a database change, prepare a narrowly scoped development migration or protected operation for review. Keep RLS intact and obtain owner approval before any production SQL.
+- Report deletion failures as failures and keep **Continue setup** available when the user elects to stay.
+
+### Outstanding Phase 2A review
+
+- Make password-recovery cleanup exception-safe and cover the complete password-reset flow.
+- Handle returned logout errors and verify the persisted session clears.
+- Verify real account isolation using live development Supabase RLS tests.
+- Strictly allowlist diagnostic sources and error codes. Include a reliable build identifier.
+- Check JavaScript syntax per file in CI.
+- Require live integration readiness before production approval.
