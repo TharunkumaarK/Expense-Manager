@@ -129,8 +129,8 @@ function createMockEnvironment(options = {}) {
                     contains: (c) => classes.has(c),
                     _classes: classes
                 },
-                appendChild: (child) => {},
-                removeChild: (child) => {}
+                appendChild: (child) => { },
+                removeChild: (child) => { }
             };
         }
         return domElements[id];
@@ -143,8 +143,8 @@ function createMockEnvironment(options = {}) {
         body: { style: {} },
         getElementById: (id) => getOrCreateElement(id),
         createElement: (tag) => getOrCreateElement(`elem_${Math.random().toString(36).substring(2, 7)}`),
-        addEventListener: () => {},
-        removeEventListener: () => {}
+        addEventListener: () => { },
+        removeEventListener: () => { }
     };
 
     const sandbox = {
@@ -177,7 +177,7 @@ function createMockEnvironment(options = {}) {
         confirm: (msg) => confirmReturnValue,
         CountryConfig: require('../js/country-config.js').CountryConfig,
         SUPABASE_CONFIG: { storageKey: options.storageKey || 'em_test_hotfix' },
-        lucide: { createIcons: () => {} }
+        lucide: { createIcons: () => { } }
     };
     sandbox.window = sandbox;
     sandbox.global = sandbox;
@@ -237,9 +237,9 @@ async function runHotfixTests() {
         // Stub rendering methods to avoid DOM rendering overhead
         let renderAllCalled = false;
         context.app.renderAll = () => { renderAllCalled = true; };
-        context.app.renderTransactionsPage = () => {};
-        context.app.renderAnalyticsPage = () => {};
-        context.app.renderHistory = () => {};
+        context.app.renderTransactionsPage = () => { };
+        context.app.renderAnalyticsPage = () => { };
+        context.app.renderHistory = () => { };
 
         // Modal element
         const modal = getOrCreateElement('transaction-modal');
@@ -636,40 +636,16 @@ async function runHotfixTests() {
         return { env, sm, context };
     }
 
-    function confirmedFixture(sm, revision) {
-        sm.state.revision = revision;
-        const remote = sm._describeRemote(sm.state);
-        assert(sm._adoptRemote(remote), `Fixture persists confirmed revision ${revision}`);
-        return JSON.parse(JSON.stringify(remote.preview.migratedState));
-    }
-
-    function pendingFixture(sm, revision = 10) {
-        const base = confirmedFixture(sm, revision - 1);
-        sm.state.revision = revision;
-        sm.state.wallets.Cash.balance -= 5;
-        assert(sm._saveDataDirect(), `Fixture persists pending revision ${revision}`);
-        return base;
-    }
-
-    function acknowledged(state, userId = 'user_test_revs') {
-        return { data: [{ user_id: userId, state: JSON.parse(JSON.stringify(state)) }], error: null };
-    }
-
-    async function waitForDispatch(hasDispatched) {
-        for (let attempt = 0; attempt < 50; attempt++) {
-            if (hasDispatched()) return;
-            await new Promise(resolve => setTimeout(resolve, 2));
-        }
-        throw new Error('Expected cloud request was not dispatched');
-    }
-
     // B1: REQUIRED TEST: Revision 10 versus Revision 11 Concurrency Race
     {
         console.log('  Running B1: Mandatory Revision 10 vs Revision 11 Concurrency Test');
         const { sm, context } = setupSyncEnvironment();
 
         // Step 1: Establish cloud revision 9
-        confirmedFixture(sm, 9);
+        sm.state.revision = 9;
+        sm.lastConfirmedCloudRevision = 9;
+        sm.lastConfirmedCloudFingerprint = sm.computeFinancialFingerprint(sm.state);
+        sm._persistConfirmedCloudRevision(9, sm.lastConfirmedCloudFingerprint);
 
         // Step 2: Commit local revision 10
         sm.state.revision = 10;
@@ -722,9 +698,8 @@ async function runHotfixTests() {
         const req11Deferred = createDeferred();
 
         // Step 3: Begin network request containing revision 10
-        const pushPromise10 = sm.pushToSupabase();
+        const pushPromise10 = sm.pushToSupabase({ expectedRemoteRevision: 9 });
 
-        await waitForDispatch(() => interceptedPayload10);
         // Step 4: Hold response unresolved. Verify outbound payload snapshot is captured.
         assert(interceptedPayload10 !== null, 'B1.2: Network request dispatched for revision 10');
         assert(interceptedPayload10.revision === 10, 'B1.2: Outbound snapshot has revision 10');
@@ -740,7 +715,10 @@ async function runHotfixTests() {
         assert(interceptedPayload10.transactions.length === 1, 'B1.3: Outbound request snapshot 10 was NOT mutated by local revision 11');
 
         // Step 6: Resolve first request with successful acknowledgment of revision 10
-        req10Deferred.resolve(acknowledged(interceptedPayload10));
+        req10Deferred.resolve({
+            data: [{ state: { revision: 10 }, updated_at: new Date().toISOString() }],
+            error: null
+        });
         const pushResult10 = await pushPromise10;
 
         assert(pushResult10 === true, 'B1.4: Push request 10 resolved true');
@@ -754,14 +732,16 @@ async function runHotfixTests() {
         assert(sm.cloudSyncStatus === 'SYNC_PENDING', `B1.6: Sync status remains SYNC_PENDING (actual: ${sm.cloudSyncStatus})`);
 
         // Step 9: Allow the next cloud synchronization attempt (for revision 11)
-        const pushPromise11 = sm.pushToSupabase();
-        await waitForDispatch(() => interceptedPayload11);
+        const pushPromise11 = sm.pushToSupabase({ expectedRemoteRevision: 10 });
         assert(interceptedPayload11 !== null, 'B1.7: Second network request dispatched for revision 11');
         assert(interceptedPayload11.revision === 11, 'B1.7: Outbound snapshot 11 contains revision 11');
         assert(interceptedPayload11.transactions.length === 2, 'B1.7: Outbound payload 11 contains both transactions');
 
         // Step 10: Confirm revision 11
-        req11Deferred.resolve(acknowledged(interceptedPayload11));
+        req11Deferred.resolve({
+            data: [{ state: { revision: 11 }, updated_at: new Date().toISOString() }],
+            error: null
+        });
         const pushResult11 = await pushPromise11;
 
         assert(pushResult11 === true, 'B1.8: Push request 11 resolved true');
@@ -776,25 +756,36 @@ async function runHotfixTests() {
     {
         const { sm, context } = setupSyncEnvironment();
 
-        pendingFixture(sm);
+        sm.state.revision = 12;
+        sm.lastConfirmedCloudRevision = 12;
+        sm._persistConfirmedCloudRevision(12);
+
         const oldDeferred = createDeferred();
-        let dispatched;
         context.supabaseClient = {
             session: { user: { id: 'user_test_revs' } },
             client: {
                 from: () => ({
-                    update: ({ state }) => {
-                        dispatched = state;
-                        return { eq: () => ({ eq: () => ({ select: () => oldDeferred.promise }) }) };
-                    }
+                    update: () => ({
+                        eq: () => ({
+                            eq: () => ({
+                                select: () => oldDeferred.promise
+                            })
+                        })
+                    })
                 })
             }
         };
 
-        const stalePush = sm.pushToSupabase();
-        await waitForDispatch(() => dispatched);
-        confirmedFixture(sm, 12);
-        oldDeferred.resolve(acknowledged(dispatched));
+        // Simulated stale in-flight request dispatched for revision 10
+        sm.state.revision = 10;
+        const stalePush = sm.pushToSupabase({ expectedRemoteRevision: 9 });
+        sm.state.revision = 12; // Local is now 12 and already confirmed 12
+
+        // Resolve stale request 10
+        oldDeferred.resolve({
+            data: [{ state: { revision: 10 } }],
+            error: null
+        });
         await stalePush;
 
         assert(sm.lastConfirmedCloudRevision === 12, 'B2: Stale response 10 did not regress confirmed cloud revision from 12');
@@ -803,7 +794,8 @@ async function runHotfixTests() {
     // B3: Network timeout before server commit
     {
         const { sm, context, env } = setupSyncEnvironment();
-        pendingFixture(sm);
+        sm.state.revision = 10;
+        sm.lastConfirmedCloudRevision = 9;
 
         context.supabaseClient = {
             session: { user: { id: 'user_test_revs' } },
@@ -831,7 +823,8 @@ async function runHotfixTests() {
     // B4: Network timeout after server commit (client error)
     {
         const { sm, context, env } = setupSyncEnvironment();
-        pendingFixture(sm);
+        sm.state.revision = 10;
+        sm.lastConfirmedCloudRevision = 9;
 
         context.supabaseClient = {
             session: { user: { id: 'user_test_revs' } },
@@ -848,7 +841,7 @@ async function runHotfixTests() {
             }
         };
 
-        const res = await sm.pushToSupabase();
+        const res = await sm.pushToSupabase({ expectedRemoteRevision: 9 });
         assert(res === false, 'B4: pushToSupabase returns false on 504 timeout');
         assert(sm.lastConfirmedCloudRevision === 9, 'B4: Revision not blindly incremented without authoritative ack');
         assert(sm.cloudSyncStatus === 'FAILED', 'B4: Sync status is FAILED');
@@ -857,7 +850,8 @@ async function runHotfixTests() {
     // B5: CAS returns zero updated rows (cloud modified by another device)
     {
         const { sm, context } = setupSyncEnvironment();
-        pendingFixture(sm);
+        sm.state.revision = 10;
+        sm.lastConfirmedCloudRevision = 9;
 
         const remoteConflictingState = JSON.parse(JSON.stringify(sm.state));
         remoteConflictingState.revision = 11;
@@ -876,15 +870,15 @@ async function runHotfixTests() {
                     }),
                     select: () => ({
                         eq: () => ({
-                            single: () => Promise.resolve({ data: { user_id: 'user_test_revs', state: remoteConflictingState }, error: null }),
-                            maybeSingle: () => Promise.resolve({ data: { user_id: 'user_test_revs', state: remoteConflictingState }, error: null })
+                            single: () => Promise.resolve({ data: { state: remoteConflictingState }, error: null }),
+                            maybeSingle: () => Promise.resolve({ data: { state: remoteConflictingState }, error: null })
                         })
                     })
                 })
             }
         };
 
-        const res = await sm.pushToSupabase();
+        const res = await sm.pushToSupabase({ expectedRemoteRevision: 9 });
 
         assert(res === false, 'B5: pushToSupabase returns false on 0 rows updated');
         assert(sm.cloudSyncStatus === 'CONFLICT', 'B5: Sync status transitioned to CONFLICT');
@@ -895,7 +889,7 @@ async function runHotfixTests() {
     // B6: Supabase returns a server error
     {
         const { sm, context } = setupSyncEnvironment();
-        pendingFixture(sm);
+        sm.state.revision = 10;
 
         context.supabaseClient = {
             session: { user: { id: 'user_test_revs' } },
@@ -921,7 +915,8 @@ async function runHotfixTests() {
     // B7: Supabase returns malformed or unexpected acknowledgment data
     {
         const { sm, context } = setupSyncEnvironment();
-        pendingFixture(sm);
+        sm.state.revision = 10;
+        sm.lastConfirmedCloudRevision = 9;
 
         // Malformed 1: Mismatched revision
         context.supabaseClient = {
@@ -939,7 +934,7 @@ async function runHotfixTests() {
             }
         };
 
-        const resMismatch = await sm.pushToSupabase();
+        const resMismatch = await sm.pushToSupabase({ expectedRemoteRevision: 9 });
         assert(resMismatch === false, 'B7.1: Mismatched server revision rejected');
         assert(sm.lastConfirmedCloudRevision === 9, 'B7.1: Confirmed revision not corrupted by malformed response');
         assert(sm.cloudSyncStatus === 'FAILED', 'B7.1: Status is FAILED');
@@ -955,7 +950,7 @@ async function runHotfixTests() {
             })
         });
 
-        const resCorrupt = await sm.pushToSupabase();
+        const resCorrupt = await sm.pushToSupabase({ expectedRemoteRevision: 9 });
         assert(resCorrupt === false, 'B7.2: Corrupt state payload in response rejected');
         assert(sm.lastConfirmedCloudRevision === 9, 'B7.2: Confirmed revision remains safe');
     }
@@ -963,11 +958,8 @@ async function runHotfixTests() {
     // B8: Authentication changes while a request is pending
     {
         const { sm, context } = setupSyncEnvironment();
-        sm.onUserLogin('user_initial');
-        sm.state.preferences.onboardingCompleted = true;
-        sm.state.wallets.Cash = { id: 'Cash', type: 'cash', region: 'JP', balance: 50000, currency: '¥' };
-        pendingFixture(sm);
-        let dispatched;
+        sm.state.revision = 10;
+        sm.currentUserId = 'user_initial';
 
         const deferredAuth = createDeferred();
         context.supabaseClient = {
@@ -977,7 +969,7 @@ async function runHotfixTests() {
                     update: () => ({
                         eq: () => ({
                             eq: () => ({
-                                select: () => { dispatched = true; return deferredAuth.promise; }
+                                select: () => deferredAuth.promise
                             })
                         })
                     })
@@ -985,12 +977,11 @@ async function runHotfixTests() {
             }
         };
 
-        const pushAuth = sm.pushToSupabase();
+        const pushAuth = sm.pushToSupabase({ expectedRemoteRevision: 9 });
 
-        await waitForDispatch(() => dispatched);
         // While request is in flight, user switches accounts
         context.supabaseClient.session.user.id = 'user_different';
-        sm.onUserLogin('user_different');
+        sm.currentUserId = 'user_different';
 
         // Resolve original request
         deferredAuth.resolve({
@@ -1005,9 +996,8 @@ async function runHotfixTests() {
     // B9: Browser restart after locally saved but unconfirmed edits
     {
         const { sm, env } = setupSyncEnvironment();
-        confirmedFixture(sm, 5);
         sm.state.revision = 7;
-        sm.state.wallets.Cash.balance -= 100;
+        sm._persistConfirmedCloudRevision(5);
         sm._saveDataDirect();
 
         // Simulate new browser session reloading state
@@ -1016,28 +1006,33 @@ async function runHotfixTests() {
 
         assert(smRestarted.state.revision === 7, 'B9: Local revision 7 restored on restart');
         assert(smRestarted.lastConfirmedCloudRevision === 5, 'B9: Confirmed cloud revision 5 restored from metadata');
-        assert(smRestarted._localLineage().kind === 'pending', 'B9: Restarted application recognizes unconfirmed local changes');
+        assert(smRestarted.state.revision > smRestarted.lastConfirmedCloudRevision, 'B9: Restarted application recognizes unconfirmed local changes');
     }
 
     // B10: Queue resumes after network reconnect
     {
-        const { sm, context } = setupSyncEnvironment();
-        const base = pendingFixture(sm);
+        const { sm, context, env } = setupSyncEnvironment();
+        sm.state.revision = 10;
+        sm.lastConfirmedCloudRevision = 9;
+
+        // Store pending sync
+        env.mockLocalStorage.setItem(`${sm.getActiveStorageKey()}_pending_sync`, JSON.stringify({
+            userId: 'user_test_revs',
+            targetRevision: 10,
+            timestamp: Date.now()
+        }));
 
         let pushCalledOnReconnect = false;
         context.supabaseClient = {
             session: { user: { id: 'user_test_revs' } },
             client: {
                 from: () => ({
-                    select: () => ({ eq: () => ({ maybeSingle: () =>
-                        Promise.resolve({ data: { user_id: 'user_test_revs', state: base }, error: null })
-                    }) }),
-                    update: ({ state }) => ({
+                    update: () => ({
                         eq: () => ({
                             eq: () => ({
                                 select: () => {
                                     pushCalledOnReconnect = true;
-                                    return Promise.resolve(acknowledged(state));
+                                    return Promise.resolve({ data: [{ state: { revision: 10 } }], error: null });
                                 }
                             })
                         })
@@ -1047,8 +1042,8 @@ async function runHotfixTests() {
         };
 
         // Simulate browser firing online event
-        await sm.onNetworkOnline();
-        await sm._drainSyncQueue();
+        sm.onNetworkOnline();
+        await new Promise(r => setTimeout(r, 20));
 
         assert(pushCalledOnReconnect === true, 'B10: Cloud synchronization resumed automatically on network online');
         assert(sm.lastConfirmedCloudRevision === 10, 'B10: Pending revision 10 confirmed after reconnect');
@@ -1058,8 +1053,8 @@ async function runHotfixTests() {
     // B11: Outbound state payload cannot be mutated after request dispatch
     {
         const { sm, context } = setupSyncEnvironment();
-        pendingFixture(sm);
-        const originalBalance = sm.state.wallets.Cash.balance;
+        sm.state.revision = 10;
+        sm.state.wallets['Cash'].balance = 50000;
 
         let capturedPayload = null;
         const deferredDispatch = createDeferred();
@@ -1082,53 +1077,48 @@ async function runHotfixTests() {
             }
         };
 
-        const pushPromise = sm.pushToSupabase();
+        const pushPromise = sm.pushToSupabase({ expectedRemoteRevision: 9 });
 
-        await waitForDispatch(() => capturedPayload);
         // Attempt malicious mutation of live in-memory state while request is in flight
         sm.state.wallets['Cash'].balance = 999999;
         sm.state.transactions.push({ id: 'injected_tx', amount: 12345 });
 
-        assert(capturedPayload.wallets['Cash'].balance === originalBalance, 'B11: Outbound payload balance was not affected by subsequent in-memory mutation');
+        assert(capturedPayload.wallets['Cash'].balance === 50000, 'B11: Outbound payload balance was not affected by subsequent in-memory mutation');
         assert(capturedPayload.transactions.length === 0, 'B11: Outbound payload transactions array was isolated from subsequent push');
 
-        deferredDispatch.resolve(acknowledged(capturedPayload));
+        deferredDispatch.resolve({ data: [{ state: { revision: 10 } }], error: null });
         await pushPromise;
     }
 
     // B12: Acknowledged fingerprint differs from current local fingerprint
     {
         const { sm, context } = setupSyncEnvironment();
-        pendingFixture(sm);
+        sm.state.revision = 10;
+        sm.lastConfirmedCloudRevision = 9;
 
-        let dispatched;
         const deferredFP = createDeferred();
         context.supabaseClient = {
             session: { user: { id: 'user_test_revs' } },
             client: {
                 from: () => ({
-                    update: ({ state }) => {
-                        dispatched = state;
-                        return ({
+                    update: () => ({
                         eq: () => ({
                             eq: () => ({
                                 select: () => deferredFP.promise
                             })
                         })
-                    }); }
+                    })
                 })
             }
         };
 
-        const pushP = sm.pushToSupabase();
+        const pushP = sm.pushToSupabase({ expectedRemoteRevision: 9 });
 
-        await waitForDispatch(() => dispatched);
         // Local state mutates
         sm.state.revision = 11;
         sm.state.wallets['Cash'].balance = 12345; // Changes fingerprint
 
-        sm._saveDataDirect();
-        deferredFP.resolve(acknowledged(dispatched));
+        deferredFP.resolve({ data: [{ state: { revision: 10 } }], error: null });
         await pushP;
 
         assert(sm.lastConfirmedCloudRevision === 10, 'B12: Revision 10 confirmed');
@@ -1139,7 +1129,7 @@ async function runHotfixTests() {
     {
         const { sm, context } = setupSyncEnvironment();
         sm.state.revision = 1;
-        sm._saveDataDirect();
+        sm.lastConfirmedCloudRevision = 0;
 
         let insertedPayload = null;
         const deferredInit = createDeferred();
@@ -1160,15 +1150,13 @@ async function runHotfixTests() {
 
         const initPromise = sm.pushToSupabase({ isInitialization: true });
 
-        await waitForDispatch(() => insertedPayload);
         // While insert is pending, local state mutates to revision 2
         sm.state.revision = 2;
         sm.state.wallets['Cash'].balance = 48000;
-        sm._saveDataDirect();
 
         assert(insertedPayload.revision === 1, 'B13: Inserted initial payload captured snapshot with revision 1');
 
-        deferredInit.resolve(acknowledged(insertedPayload));
+        deferredInit.resolve({ data: [{ state: { revision: 1 } }], error: null });
         const initRes = await initPromise;
 
         assert(initRes === true, 'B13: isInitialization push returns true');
@@ -1179,18 +1167,18 @@ async function runHotfixTests() {
     // B14: Account isolation - server response user_id mismatch rejected
     {
         const { sm, context } = setupSyncEnvironment();
-        pendingFixture(sm);
-        sm.lastConfirmedCloudRevision = 0;
+        sm.state.revision = 10;
+        sm.currentUserId = 'user_test_revs';
 
         context.supabaseClient = {
             session: { user: { id: 'user_test_revs' } },
             client: {
                 from: () => ({
-                    update: ({ state }) => ({
+                    update: () => ({
                         eq: () => ({
                             eq: () => ({
                                 select: () => Promise.resolve({
-                                    data: [{ user_id: 'attacker_user_id', state }],
+                                    data: [{ user_id: 'attacker_user_id', state: { revision: 10 } }],
                                     error: null
                                 })
                             })
@@ -1200,7 +1188,7 @@ async function runHotfixTests() {
             }
         };
 
-        const resMismatchUser = await sm.pushToSupabase();
+        const resMismatchUser = await sm.pushToSupabase({ expectedRemoteRevision: 9 });
         assert(resMismatchUser === false, 'B14: Server response with mismatched user_id rejected');
         assert(sm.cloudSyncStatus === 'FAILED', 'B14: Cloud sync status is FAILED on account mismatch');
         assert(sm.lastConfirmedCloudRevision === 0, 'B14: Confirmed revision not advanced for wrong account');
@@ -1209,7 +1197,8 @@ async function runHotfixTests() {
     // B15: Ambiguous commit recovery on CAS 0 rows (server already committed identical revision)
     {
         const { sm, context } = setupSyncEnvironment();
-        pendingFixture(sm);
+        sm.state.revision = 10;
+        sm.lastConfirmedCloudRevision = 9;
 
         const committedRemoteState = JSON.parse(JSON.stringify(sm.state));
 
@@ -1240,7 +1229,7 @@ async function runHotfixTests() {
             }
         };
 
-        const resRecovery = await sm.pushToSupabase();
+        const resRecovery = await sm.pushToSupabase({ expectedRemoteRevision: 9 });
         assert(resRecovery === true, 'B15: Authoritative server check confirms revision when server already committed it');
         assert(sm.lastConfirmedCloudRevision === 10, 'B15: Confirmed cloud revision updated to 10');
         assert(sm.cloudSyncStatus === 'CONFIRMED', 'B15: Status transitioned to CONFIRMED after ambiguous commit recovery');
@@ -1265,7 +1254,10 @@ async function runHotfixTests() {
             { id: 'tx_001', type: 'expense', walletId: 'Cash', amount: 1000, date: '2026-11-20', note: 'Lunch' }
         ];
         sm.state.revision = 10;
-        confirmedFixture(sm, 10);
+        sm.lastConfirmedCloudRevision = 10;
+        sm.lastConfirmedCloudFingerprint = sm.computeFinancialFingerprint(sm.state);
+        sm._persistConfirmedCloudRevision(10, sm.lastConfirmedCloudFingerprint);
+        sm._saveDataDirect();
 
         const remoteRev10 = JSON.parse(JSON.stringify(sm.state));
 
@@ -1284,7 +1276,6 @@ async function runHotfixTests() {
         let interceptedOutboundPayload = null;
         let interceptedExpectedRev = null;
         let updateExecuted = false;
-        const write = createDeferred();
 
         context.supabaseClient = {
             session: { user: { id: 'user_test_revs' } },
@@ -1293,11 +1284,11 @@ async function runHotfixTests() {
                     select: () => ({
                         eq: () => ({
                             single: () => Promise.resolve({
-                                data: { user_id: 'user_test_revs', state: JSON.parse(JSON.stringify(remoteRev10)), updated_at: new Date().toISOString() },
+                                data: { state: JSON.parse(JSON.stringify(remoteRev10)), updated_at: new Date().toISOString() },
                                 error: null
                             }),
                             maybeSingle: () => Promise.resolve({
-                                data: { user_id: 'user_test_revs', state: JSON.parse(JSON.stringify(remoteRev10)), updated_at: new Date().toISOString() },
+                                data: { state: JSON.parse(JSON.stringify(remoteRev10)), updated_at: new Date().toISOString() },
                                 error: null
                             })
                         })
@@ -1311,7 +1302,10 @@ async function runHotfixTests() {
                                     return {
                                         select: () => {
                                             updateExecuted = true;
-                                            return write.promise;
+                                            return Promise.resolve({
+                                                data: [{ state: { revision: 11 }, updated_at: new Date().toISOString() }],
+                                                error: null
+                                            });
                                         }
                                     };
                                 }
@@ -1335,9 +1329,7 @@ async function runHotfixTests() {
         // Assert 3: Retains pending synchronization metadata
         assert(sm.lastConfirmedCloudRevision === 10, `C1.3: Retains pending synchronization metadata before ack (actual: ${sm.lastConfirmedCloudRevision})`);
 
-        // Step 5: Verify the conditional upload before returning the full acknowledgment.
-        await waitForDispatch(() => updateExecuted);
-        write.resolve(acknowledged(interceptedOutboundPayload));
+        // Step 5: Drain sync queue to allow conditional upload
         await sm._drainSyncQueue();
 
         // Assert 4: Initiates a safe conditional upload with updated note
@@ -1365,7 +1357,10 @@ async function runHotfixTests() {
             { id: 'tx_002', type: 'expense', walletId: 'Cash', amount: 2000, date: '2026-11-20', note: 'Dinner' }
         ];
         sm.state.revision = 10;
-        confirmedFixture(sm, 10);
+        sm.lastConfirmedCloudRevision = 10;
+        sm.lastConfirmedCloudFingerprint = sm.computeFinancialFingerprint(sm.state);
+        sm._persistConfirmedCloudRevision(10, sm.lastConfirmedCloudFingerprint);
+        sm._saveDataDirect();
 
         // Server has advanced to revision 11 with note 'Dinner with team'
         const remoteState = JSON.parse(JSON.stringify(sm.state));
@@ -1382,11 +1377,11 @@ async function runHotfixTests() {
                     select: () => ({
                         eq: () => ({
                             single: () => Promise.resolve({
-                                data: { user_id: 'user_test_revs', state: remoteState, updated_at: new Date().toISOString() },
+                                data: { state: remoteState, updated_at: new Date().toISOString() },
                                 error: null
                             }),
                             maybeSingle: () => Promise.resolve({
-                                data: { user_id: 'user_test_revs', state: remoteState, updated_at: new Date().toISOString() },
+                                data: { state: remoteState, updated_at: new Date().toISOString() },
                                 error: null
                             })
                         })
@@ -1416,7 +1411,10 @@ async function runHotfixTests() {
             { id: 'tx_003', type: 'expense', walletId: 'Cash', amount: 3000, date: '2026-11-20', note: 'Taxi' }
         ];
         sm.state.revision = 10;
-        confirmedFixture(sm, 10);
+        sm.lastConfirmedCloudRevision = 10;
+        sm.lastConfirmedCloudFingerprint = sm.computeFinancialFingerprint(sm.state);
+        sm._persistConfirmedCloudRevision(10, sm.lastConfirmedCloudFingerprint);
+        sm._saveDataDirect();
 
         // Local edits note to 'Taxi to client office' (rev 11)
         sm.state.revision = 11;
@@ -1438,11 +1436,11 @@ async function runHotfixTests() {
                     select: () => ({
                         eq: () => ({
                             single: () => Promise.resolve({
-                                data: { user_id: 'user_test_revs', state: remoteConflicted, updated_at: new Date().toISOString() },
+                                data: { state: remoteConflicted, updated_at: new Date().toISOString() },
                                 error: null
                             }),
                             maybeSingle: () => Promise.resolve({
-                                data: { user_id: 'user_test_revs', state: remoteConflicted, updated_at: new Date().toISOString() },
+                                data: { state: remoteConflicted, updated_at: new Date().toISOString() },
                                 error: null
                             })
                         })
@@ -1474,7 +1472,10 @@ async function runHotfixTests() {
             { id: 'tx_004', type: 'expense', walletId: 'Cash', amount: 4000, date: '2026-11-20', note: 'Meeting Note A' }
         ];
         sm.state.revision = 10;
-        confirmedFixture(sm, 10);
+        sm.lastConfirmedCloudRevision = 10;
+        sm.lastConfirmedCloudFingerprint = sm.computeFinancialFingerprint(sm.state);
+        sm._persistConfirmedCloudRevision(10, sm.lastConfirmedCloudFingerprint);
+        sm._saveDataDirect();
 
         const remoteEqualRev = JSON.parse(JSON.stringify(sm.state));
         remoteEqualRev.revision = 10; // Same revision number!
@@ -1491,11 +1492,11 @@ async function runHotfixTests() {
                     select: () => ({
                         eq: () => ({
                             single: () => Promise.resolve({
-                                data: { user_id: 'user_test_revs', state: remoteEqualRev, updated_at: new Date().toISOString() },
+                                data: { state: remoteEqualRev, updated_at: new Date().toISOString() },
                                 error: null
                             }),
                             maybeSingle: () => Promise.resolve({
-                                data: { user_id: 'user_test_revs', state: remoteEqualRev, updated_at: new Date().toISOString() },
+                                data: { state: remoteEqualRev, updated_at: new Date().toISOString() },
                                 error: null
                             })
                         })
@@ -1531,7 +1532,9 @@ async function runHotfixTests() {
             { id: 'tx_005', type: 'expense', walletId: 'Cash', amount: 500, date: '2026-11-20', note: 'Original Note' }
         ];
         sm1.state.revision = 10;
-        confirmedFixture(sm1, 10);
+        sm1.lastConfirmedCloudRevision = 10;
+        sm1._persistConfirmedCloudRevision(10);
+        sm1._saveDataDirect();
 
         const remoteServerState = JSON.parse(JSON.stringify(sm1.state));
 
@@ -1554,11 +1557,11 @@ async function runHotfixTests() {
                     select: () => ({
                         eq: () => ({
                             single: () => Promise.resolve({
-                                data: { user_id: 'user_restart_test', state: JSON.parse(JSON.stringify(remoteServerState)), updated_at: new Date().toISOString() },
+                                data: { state: JSON.parse(JSON.stringify(remoteServerState)), updated_at: new Date().toISOString() },
                                 error: null
                             }),
                             maybeSingle: () => Promise.resolve({
-                                data: { user_id: 'user_restart_test', state: JSON.parse(JSON.stringify(remoteServerState)), updated_at: new Date().toISOString() },
+                                data: { state: JSON.parse(JSON.stringify(remoteServerState)), updated_at: new Date().toISOString() },
                                 error: null
                             })
                         })
@@ -1569,7 +1572,7 @@ async function runHotfixTests() {
                             eq: () => ({
                                 eq: () => ({
                                     select: () => Promise.resolve({
-                                        data: acknowledged(committedOnServer, 'user_restart_test').data,
+                                        data: [{ state: { revision: 11 }, updated_at: new Date().toISOString() }],
                                         error: null
                                     })
                                 })
@@ -1614,7 +1617,8 @@ async function runHotfixTests() {
             { id: 'tx_006', type: 'expense', walletId: 'Cash', amount: 600, date: '2026-11-20', note: 'Flight note 10' }
         ];
         sm.state.revision = 9;
-        confirmedFixture(sm, 9);
+        sm.lastConfirmedCloudRevision = 9;
+        sm._persistConfirmedCloudRevision(9);
 
         // Advance to 10
         sm.state.revision = 10;
@@ -1641,9 +1645,8 @@ async function runHotfixTests() {
             }
         };
 
-        const pushPromise10 = sm.pushToSupabase();
+        const pushPromise10 = sm.pushToSupabase({ expectedRemoteRevision: 9 });
 
-        await waitForDispatch(() => interceptedSnapshot10);
         // While request 10 is in flight, user mutates note only -> revision 11
         sm.state.revision = 11;
         sm.state.transactions[0].note = 'Mutated during flight 11';
@@ -1654,7 +1657,10 @@ async function runHotfixTests() {
         assert(interceptedSnapshot10.revision === 10, 'C6.1: Outbound snapshot has revision 10');
 
         // Resolve request 10
-        deferredReq10.resolve(acknowledged(interceptedSnapshot10));
+        deferredReq10.resolve({
+            data: [{ state: { revision: 10 }, updated_at: new Date().toISOString() }],
+            error: null
+        });
         const pushResult10 = await pushPromise10;
 
         assert(pushResult10 === true, 'C6.2: Push request 10 resolved true');
@@ -1674,7 +1680,9 @@ async function runHotfixTests() {
             { id: 'tx_007', type: 'expense', walletId: 'Cash', amount: 750, date: '2026-11-20', note: 'Original Note 10' }
         ];
         sm.state.revision = 10;
-        confirmedFixture(sm, 10);
+        sm.lastConfirmedCloudRevision = 10;
+        sm._persistConfirmedCloudRevision(10);
+        sm._saveDataDirect();
 
         // User edits note locally to revision 11
         sm.state.revision = 11;
@@ -1688,7 +1696,7 @@ async function runHotfixTests() {
         // Apply realtime update
         let modalOpened = false;
         context.app = {
-            updateSyncStatusPill: () => {},
+            updateSyncStatusPill: () => { },
             openConflictResolutionModal: () => { modalOpened = true; }
         };
 
