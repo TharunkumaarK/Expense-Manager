@@ -604,7 +604,7 @@ const supabaseClient = {
         const resetScreen = document.getElementById('reset-password-screen');
         const syncErrorScreen = document.getElementById('sync-error-screen');
         const onboardingScreen = document.getElementById('onboarding-screen');
-
+        
         // Never show the dashboard while in recovery mode
         if (this.isRecoveryMode) {
             if (authScreen) authScreen.style.display = 'none';
@@ -620,7 +620,7 @@ const supabaseClient = {
         if (this.session) {
             if (authScreen) authScreen.style.display = 'none';
             if (resetScreen) resetScreen.style.display = 'none';
-
+            
             const emailDisplay = document.getElementById('account-email-display');
             if (emailDisplay) emailDisplay.innerText = `Logged in as ${this.session.user.email}`;
 
@@ -735,7 +735,7 @@ const supabaseClient = {
             this.showError('Please enter your email address first.');
             return;
         }
-
+        
         const btn = document.getElementById('auth-btn');
         const label = document.getElementById('auth-btn-label');
         label.textContent = 'Sending link...';
