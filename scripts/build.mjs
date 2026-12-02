@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { transform } from 'esbuild';
@@ -181,15 +181,20 @@ async function build() {
         if (!cssHref.test(html)) throw new Error('Missing HTML entry for the stylesheet.');
         html = html.replace(cssHref, `href="${stylesheet}"`);
 
-        const worker = await readFile('sw.js', 'utf8');
-        const version = sha(JSON.stringify([immutable, worker]));
+        const [worker, manifest, icon] = await Promise.all([
+            readFile('sw.js', 'utf8'), readFile('manifest.json', 'utf8'), readFile('icons/icon.svg', 'utf8')
+        ]);
+        const headers = headersFor(config);
+        const version = sha(JSON.stringify([immutable, worker, html, headers, manifest, icon]));
+        html = html.replace('</head>', `    <meta name="expense-build-id" content="${version}">
+</head>`);
         await Promise.all([
             writeFile(join(stage, 'index.html'), html),
-            writeFile(join(stage, '_headers'), headersFor(config)),
+            writeFile(join(stage, '_headers'), headers),
             writeFile(join(stage, 'sw.js'), `const BUILD_ID = ${JSON.stringify(version)};\nconst BUILD_ASSETS = ${JSON.stringify(immutable)};\n${worker}`),
             asset('third-party-licenses', 'txt', await licenseNotice(), false),
-            copyFile('manifest.json', join(stage, 'manifest.json')),
-            copyFile('icons/icon.svg', join(stage, 'icons/icon.svg'))
+            writeFile(join(stage, 'manifest.json'), manifest),
+            writeFile(join(stage, 'icons/icon.svg'), icon)
         ]);
         await chmod(stage, 0o755);
         await rm('dist', { recursive: true, force: true });

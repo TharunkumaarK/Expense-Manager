@@ -402,10 +402,12 @@ export function createMockSupabaseBackend({
                     'jpBudgetRolloverEnabled', 'inBudgetRolloverEnabled'
                 ]);
                 const empty = (value, expected) => JSON.stringify(value) === expected;
-                if (state.schemaVersion !== 3 || typeof state.revision !== 'number' ||
+                if (state.schemaVersion !== 3 || typeof state.revision !== 'number' || !/^[1-9][0-9]{0,14}$/.test(String(state.revision)) ||
                     (state.currentMonthKey !== undefined && state.currentMonthKey !== '') ||
                     state.preferences?.onboardingCompleted !== false || state.preferences.draftSaved !== true ||
                     !state.wallets || Array.isArray(state.wallets) || typeof state.wallets !== 'object' ||
+                    !Object.keys(state.wallets).length || Object.entries(state.wallets).some(([id, wallet]) =>
+                        !wallet || wallet.id !== id || typeof wallet.balance !== 'number' || wallet.balance < 0) ||
                     !empty(state.transactions, '[]') || !empty(state.closedMonths, '{}') ||
                     (state.history !== undefined && !empty(state.history, '[]')) ||
                     (state.reportSnapshots !== undefined && !empty(state.reportSnapshots, '{}')) ||

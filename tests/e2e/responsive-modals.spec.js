@@ -217,10 +217,39 @@ test.describe('Responsive Layouts and Modal Lifecycle Consistency', () => {
 
         await loginViaUI(page, 'private.owner@example.test', 'UltraSecretPassword!123', { expectDestination: 'app' });
 
-        // Inject synthetic sanitized diagnostic event carrying sensitive substrings to prove sanitization
-        await page.evaluate(() => {
-            window.appDiagnostics.record('sync.test', 'ERR_private.owner@example.test_eyJhbGciOiJIUzI1NiJ9.abc.def');
+        const unsafeValues = [
+            'private.owner@example.test', 'UltraSecretPassword!123', 'Salary Account', secretNote,
+            '11111111-1111-4111-8111-111111111111', 'https://example.test/#access_token=opaque-token',
+            'Abc123Code', 'eyJhbGciOiJIUzI1NiJ9.abc.def'
+        ];
+        const { swState, buildId } = await page.evaluate(values => {
+            for (const value of values) window.appDiagnostics.record(value, value);
+            window.appDiagnostics.record('auth.signin', 'invalid_credentials');
+            window.app._lastSwState = values[5];
+            return {
+                swState: window.app.buildDiagnosticsReport(values[5]),
+                buildId: document.querySelector('meta[name="expense-build-id"]').content
+            };
+        }, unsafeValues);
+        const worker = await (await page.request.get('/sw.js')).text();
+        expect(worker).toContain(`const BUILD_ID = "${buildId}"`);
+        expect(swState).toContain('serviceWorker: unavailable');
+        expect(swState).not.toContain('opaque-token');
+        const unverified = await page.evaluate(() => {
+            const key = localStorage.key([...Array(localStorage.length).keys()].find(index =>
+                /^em_connected_v2_dev_[a-f0-9-]{36}$/.test(localStorage.key(index))
+            ));
+            const before = localStorage.getItem(key);
+            const state = JSON.parse(before);
+            state.revision += 100;
+            localStorage.setItem(key, JSON.stringify(state));
+            try {
+                return window.app.buildDiagnosticsReport();
+            } finally {
+                localStorage.setItem(key, before);
+            }
         });
+        expect(unverified).toContain('syncPending: unavailable');
 
         await navigateToView(page, 'settings-view');
         await page.click('.settings-tab-btn[data-section="about"]');
@@ -235,8 +264,11 @@ test.describe('Responsive Layouts and Modal Lifecycle Consistency', () => {
         expect(previewText).toContain('authStatus: signed_in');
         expect(previewText).toContain('syncStatus:');
         expect(previewText).toContain('schemaVersion:');
-        expect(previewText).toContain('redacted-email');
-        expect(previewText).toContain('redacted-jwt');
+        expect(previewText).toContain(`buildId: ${buildId}`);
+        expect(previewText).toContain('syncPending: false');
+        expect(previewText).toContain('[unknown_source] UNKNOWN_ERROR');
+        expect(previewText).toContain('[auth.signin] invalid_credentials');
+        for (const value of unsafeValues) expect(previewText).not.toContain(value);
 
         // Forbidden PII, tokens, keys, and financial records MUST NOT appear
         expect(previewText).not.toContain('private.owner@example.test');
@@ -253,6 +285,12 @@ test.describe('Responsive Layouts and Modal Lifecycle Consistency', () => {
         expect(clipboardText).toContain('environment: development');
         expect(clipboardText).not.toContain('private.owner@example.test');
         expect(clipboardText).not.toContain(secretNote);
+        expect(clipboardText).toContain(`buildId: ${buildId}`);
+        await page.locator('.settings-tab-btn[data-section="profile"]').click();
+        await page.locator('#settings-view button:has-text("Sign Out")').first().click();
+        await expect(page.locator('#auth-screen')).toBeVisible();
+        await expect(page.locator('#diagnostics-preview-text')).toBeEmpty();
+        expect(await page.evaluate(() => window.appDiagnostics.getEvents())).toEqual([]);
 
         expect(guard.pageErrors).toEqual([]);
     });

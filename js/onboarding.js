@@ -330,7 +330,7 @@
          * Hide the onboarding screen.
          */
         hide() {
-            document.getElementById('onboarding-exit-dialog')?.close();
+            document.getElementById('onboarding-exit-dialog')?.close?.();
             if (typeof this._closeActiveWalletModal === 'function') {
                 this._closeActiveWalletModal({ restoreFocus: false });
             }
@@ -358,8 +358,15 @@
 
         openExitDialog() {
             if (this.isSubmitting || this.isExiting) return;
+            const dialog = document.getElementById('onboarding-exit-dialog');
+            if (typeof dialog.showModal !== 'function') {
+                if (window.confirm('Save your setup on this device and sign out? This browser cannot safely offer discard.')) {
+                    void this.saveAndExit();
+                }
+                return;
+            }
             this.showExitConfirmation(false);
-            document.getElementById('onboarding-exit-dialog').showModal();
+            dialog.showModal();
             document.getElementById('onboarding-exit-cancel').focus();
         }
 
@@ -400,6 +407,10 @@
             const dialog = document.getElementById('onboarding-exit-dialog');
             const status = document.getElementById('onboarding-exit-status');
             const buttons = [...dialog.querySelectorAll('button')];
+            const reportError = message => {
+                if (dialog.open) status.textContent = message;
+                else this.showError(message);
+            };
             this.isExiting = true;
             buttons.forEach(button => { button.disabled = true; });
             status.textContent = discard ? 'Checking and discarding setup…' : 'Saving setup…';
@@ -411,15 +422,15 @@
                             storage.hasStoredPendingOnboardingLaunch(this.draftEpoch)) };
                 if (generation !== supabaseClient._sessionGeneration) return;
                 if (result.discarded || result.saved) {
-                    dialog.close();
+                    dialog.close?.();
                     await supabaseClient.handleLogout({ afterDiscard: discard });
                 } else {
                     if (result.cleanupEpoch) this.draftEpoch = result.cleanupEpoch;
-                    status.textContent = result.error || 'Setup could not be saved on this device. Try again before signing out.';
+                    reportError(result.error || 'Setup could not be saved on this device. Try again before signing out.');
                 }
             } catch {
                 if (generation === supabaseClient._sessionGeneration) {
-                    status.textContent = 'Could not finish the operation. Check your connection and try again.';
+                    reportError('Could not finish the operation. Check your connection and try again.');
                 }
             } finally {
                 if (generation === supabaseClient._sessionGeneration) {

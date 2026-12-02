@@ -468,3 +468,44 @@ test('an interrupted launch remains protected and its saved setup can sign out',
     await expect(page.locator('#auth-screen')).toBeVisible();
     expect(await page.evaluate(key => localStorage.getItem(key), draftKey)).toBe(saved);
 });
+
+test('a browser without safe discard capabilities keeps Save & exit usable', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend();
+    await backend.install(context);
+    await context.addInitScript(() => {
+        Object.defineProperty(navigator, 'locks', { value: undefined });
+        Object.defineProperty(AbortSignal, 'timeout', { value: undefined });
+        Object.defineProperty(AbortSignal, 'any', { value: undefined });
+    });
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await page.locator('#onboarding-next-btn').click();
+    await confirmDiscard(page);
+    await page.getByRole('button', { name: 'Discard & sign out' }).click();
+    await expect(page.locator('#onboarding-exit-status')).toContainText('This browser cannot coordinate safe discard');
+    expect(backend.requests.filter(request => request.pathname === rpcPath)).toHaveLength(0);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: 'Save & exit' }).click();
+    await expect(page.locator('#auth-screen')).toBeVisible();
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await expect(page.locator('#onboarding-step-title')).toHaveText('Monthly Budgets');
+});
+
+test('a browser without native dialogs can still save setup and sign out', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend();
+    await backend.install(context);
+    await context.addInitScript(() => {
+        Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { value: undefined });
+        Object.defineProperty(HTMLDialogElement.prototype, 'close', { value: undefined });
+    });
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await page.locator('#onboarding-next-btn').click();
+    page.once('dialog', async dialog => {
+        expect(dialog.message()).toContain('Save your setup on this device');
+        await dialog.accept();
+    });
+    await page.getByRole('button', { name: 'Exit setup' }).click();
+    await expect(page.locator('#auth-screen')).toBeVisible();
+    expect(backend.requests.filter(request => request.pathname === rpcPath)).toHaveLength(0);
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await expect(page.locator('#onboarding-step-title')).toHaveText('Monthly Budgets');
+});

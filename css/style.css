@@ -14195,3 +14195,9 @@ body:has(.account-lifecycle-dialog[open]) {
     border: 0;
     font: inherit;
 }
+
+.logout-dialog-fallback[open] {
+    position: fixed;
+    z-index: 2100;
+    box-shadow: 0 0 0 100vmax rgb(0 0 0 / 70%);
+}

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 
@@ -33,7 +33,10 @@ function verifyStrictPlaywrightResults() {
         for (const spec of suite.specs || []) {
             for (const t of spec.tests || []) {
                 const res = t.results[t.results.length - 1];
-                if (!res) continue;
+                if (!res) {
+                    skippedCount++;
+                    continue;
+                }
                 if (res.status === 'skipped' || t.expectedStatus === 'skipped') skippedCount++;
                 else if (t.expectedStatus === 'failed') expectedFailCount++;
                 else if (res.status === 'passed') passedCount++;
@@ -66,6 +69,8 @@ ok = step('2/4 Restore Development Build for E2E Target', 'bash', ['scripts/buil
 
 ok = step('3/4 Financial Integrity, Mock Contract & Deployment Test Gate', 'node', ['scripts/run-financial-qa.mjs']) && ok;
 
+rmSync(join(root, 'test-results', 'results.json'), { force: true });
+
 // Force RELEASE_GATE=1 explicitly (cannot be suppressed by inherited env)
 const pwOk = step('4/4 Strict Browser E2E Release Gate (Expected Failures & Skips Forbidden)', 'npx', ['playwright', 'test'], {
     RELEASE_GATE: '1',
@@ -75,11 +80,8 @@ const auditOk = verifyStrictPlaywrightResults();
 ok = ok && pwOk && auditOk;
 
 console.log('\n============================================================');
-if (!process.env.EM_DEV_TEST_EMAIL || !process.env.EM_DEV_TEST_PASSWORD) {
-    console.log('[Prerequisite Notice] Live dev Supabase integration tests (npm run test:integration) were NOT executed: EM_DEV_TEST_EMAIL / EM_DEV_TEST_PASSWORD not set.');
-}
 if (!ok) {
     console.error('RELEASE GATE FAILED — Unresolved blockers, skipped tests, or regression failures remain.');
     process.exit(1);
 }
-console.log('DETERMINISTIC RELEASE GATE PASSED — Live integration & physical-device checklist items still apply before owner merge approval.');
+console.log('DETERMINISTIC RELEASE GATE PASSED. For the same clean commit, obtain a separate passing REQUIRE_LIVE_INTEGRATION=1 npm run test:integration result and complete the manual checklist before approval.');

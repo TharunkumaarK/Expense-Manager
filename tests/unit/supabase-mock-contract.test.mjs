@@ -155,7 +155,7 @@ assertTest('Supabase mock contract: account ownership isolation, auth failure, r
 
 assertTest('draft discard RPC matches authenticated owner and protects ambiguous or established data', async () => {
     const draft = {
-        schemaVersion: 3, revision: 4, transactions: [], closedMonths: {}, wallets: {},
+        schemaVersion: 3, revision: 4, transactions: [], closedMonths: {}, wallets: { Cash: { id: 'Cash', balance: 0 } },
         preferences: { onboardingCompleted: false, draftSaved: true }
     };
     const backend = createMockSupabaseBackend({ userId: USER_A, initialCloudState: draft });

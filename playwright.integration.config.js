@@ -1,32 +1,34 @@
 import { defineConfig, devices } from '@playwright/test';
+import { livePrerequisite } from './scripts/live-integration-env.mjs';
 
-const port = Number(process.env.QA_PORT || 4174);
+const prerequisite = livePrerequisite();
+if (prerequisite) throw new Error(`Live development integration blocked. ${prerequisite}`);
+
+const port = 4174;
 const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
     testDir: './tests/integration',
     fullyParallel: false,
-    forbidOnly: !!process.env.CI,
+    forbidOnly: true,
     retries: 0,
     workers: 1,
-    timeout: 45_000,
-    expect: {
-        timeout: 12_000
-    },
-    reporter: [
-        ['list']
-    ],
+    timeout: 90_000,
+    expect: { timeout: 15_000 },
+    reporter: [['./tests/integration/private-reporter.mjs']],
+    outputDir: 'live-test-results',
     use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 1280, height: 800 },
         baseURL,
-        // Privacy & credential protection: never capture traces, screenshots, or videos on live auth runs
+        serviceWorkers: 'block',
         trace: 'off',
         screenshot: 'off',
         video: 'off'
     },
     webServer: {
-        command: `QA_PORT=${port} node scripts/serve-dist.mjs`,
+        command: 'node scripts/serve-dist.mjs',
+        env: { QA_PORT: String(port), QA_SKIP_BUILD: '0', QA_BUILD_BRANCH: 'test' },
         url: baseURL,
         reuseExistingServer: false,
         timeout: 30_000

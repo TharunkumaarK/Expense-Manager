@@ -79,3 +79,5 @@ fonts/
 /node_modules/
 /dist/
 /.dist-*/
+
+/live-test-results/

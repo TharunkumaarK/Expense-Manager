@@ -6,6 +6,7 @@
   },
   "scripts": {
     "build": "bash scripts/build.sh",
+    "check:syntax": "node scripts/check-js-syntax.mjs",
     "test:deployment": "node --test scripts/test-deployment.mjs",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",

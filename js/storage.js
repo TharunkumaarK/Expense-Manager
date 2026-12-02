@@ -1183,6 +1183,24 @@ class StorageManager {
         return { status: visibleStatus, lastConfirmedAt, pending };
     }
 
+    getDiagnosticsSyncEvidence() {
+        if (typeof supabaseClient === 'undefined' || !this.currentUserId ||
+            this.currentUserId !== supabaseClient.session?.user?.id) return {};
+        const lastConfirmedAt = this.confirmedInSession && this.lastConfirmedCloudRevision > 0
+            ? this.lastConfirmedCloudAt : null;
+        try {
+            const raw = localStorage.getItem(this.getActiveStorageKey());
+            if (!raw || raw !== this._lastStoredState) return { lastConfirmedAt };
+            const state = JSON.parse(raw);
+            const lineage = this._localLineage(state);
+            const pending = lineage.kind === 'clean' ? false : lineage.kind === 'pending'
+                ? this.isEstablishedLegacyFinancialData(state) : undefined;
+            return { lastConfirmedAt, pending };
+        } catch {
+            return { lastConfirmedAt };
+        }
+    }
+
     notifySyncStatus() {
         if (typeof app !== 'undefined') app.renderSyncStatus?.();
     }
@@ -3714,10 +3732,12 @@ class StorageManager {
         if (!userId || supabaseClient.isRecoveryMode || !navigator.onLine) {
             return { error: 'Connect to the internet and sign in to discard setup safely.' };
         }
-        if (!navigator.locks?.request) {
+        if (!navigator.locks?.request || typeof globalThis.crypto?.randomUUID !== 'function') {
             return { error: 'This browser cannot coordinate safe discard between tabs. Your draft was kept.' };
         }
-        const signal = AbortSignal.timeout(12000);
+        const controller = new AbortController();
+        const { signal } = controller;
+        const timer = setTimeout(() => controller.abort(), 12000);
         const unverified = 'Could not verify that online setup was discarded. Your local draft was kept. Retry when connected.';
         let cloudCleared = false;
         let cleanupEpoch;
@@ -3783,6 +3803,7 @@ class StorageManager {
                 ? 'Online setup was cleared, but local cleanup failed. Retry discard to finish.'
                 : unverified };
         } finally {
+            clearTimeout(timer);
             signal.removeEventListener('abort', onTimeout);
         }
     }

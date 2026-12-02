@@ -90,15 +90,12 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 ### PROD-011 — Onboarding exit and draft management
 
 - **Priority:** P1
-- **Status:** Application and mock coverage implemented in Phase 2B.2. Live cloud discard is **BLOCKED** pending development migration and authorization verification.
-- Every step offers **Exit setup**. **Save & exit** stores the current account's draft and step on this device. **Discard & exit** requires separate confirmation and a verified cloud response before local cleanup.
-- The RPC checks the authenticated account, locks its row, and rejects completed, financial, or ambiguous snapshots. Local cleanup preserves recovery backups, protects other accounts, and invalidates stale wizard work. An unresolved SDK logout leaves a retry prompt, and a verified local logout reports any server revocation failure separately.
-- **Development owner action:** In the development Supabase project `nyetklojxqnawdtrrhma`, confirm that `public.app_state` uses a unique UUID `user_id` and JSONB `state`. Review and apply [the discard migration](../supabase/migrations/202612020001_discard_onboarding_draft.sql) with a database role that can access the table. Check function ownership, authenticated-only execution, and existing direct table policies. Phase 2B.3 should use disposable development accounts to verify eligible deletion, missing rows, rejection of anonymous and mismatched callers, protection of established rows, and completion racing discard. This migration has not been applied or verified against live Supabase.
+- **Status:** Application and mock coverage implemented. Live cloud discard is **BLOCKED** pending the development migration, live authorization verification, and an absent-row initialization fence.
+- The revised RPC checks authenticated ownership, locks existing rows, validates known draft fields, and rejects completed, financial, or ambiguous records. Direct table DELETE permissions and the actual development schema require live inspection.
+- The client coordinates writes on the same browser. A first-state INSERT prepared on a separate device can still arrive after discard acknowledged a missing row. The mandatory integration suite explicitly checks this outcome. See [release prerequisites](RELEASE_CHECKLIST.md).
+- No live suite ran in Phase 2B.3 because the four disposable-account credentials were unavailable. Live RLS, Realtime, SMTP, and Safari/PWA verification remain outstanding.
 
 ### Outstanding Phase 2A review
 
 - Verify live development SMTP delivery and password recovery links. Phase 2B.2 covered the recovery flow and persisted logout with mocks.
 - Verify real account isolation using live development Supabase RLS tests.
-- Strictly allowlist diagnostic sources and error codes. Include a reliable build identifier.
-- Check JavaScript syntax per file in CI.
-- Require live integration readiness before production approval.

@@ -11,9 +11,11 @@ Expense Manager separates automated verification into three distinct layers so f
 - **No shortcuts**: UI tests interact with rendered controls rather than calling `walletManager.*` or `onboardingController.promptAddWallet(..., 'name')` directly.
 
 ### Layer B — Live Development Integration Tests (`tests/integration/*.spec.js`)
-- Strictly **opt-in** and connects **only** to the development Supabase project (`nyetklojxqnawdtrrhma`).
-- Configured via environment variables (`EM_DEV_TEST_EMAIL`, `EM_DEV_TEST_PASSWORD`, optional secondary account, never hardcoded, never checked into git, never using production user credentials).
-- Exits cleanly with an explicit `BLOCKED / SKIPPED (missing dev credentials)` summary when run without credentials — never reports unexecuted live tests as `PASS`.
+- Connects only to the development Supabase project `nyetklojxqnawdtrrhma`. Node and browser clients validate the exact development origin. Browser coverage uses the freshly compiled development build.
+- Provision **two confirmed, disposable development Auth accounts** with no `app_state` row and no other active devices. Set `EM_DEV_TEST_EMAIL`, `EM_DEV_TEST_PASSWORD`, `EM_DEV_TEST_EMAIL_SECONDARY`, and `EM_DEV_TEST_PASSWORD_SECONDARY` in a protected local environment or GitHub Environment. Set `EM_DEV_ALLOW_MUTATIONS=1` only after designating both accounts for synthetic mutations. Keep credentials out of chat, Git, and logs.
+- Each scenario confirms ownership and both namespaces start empty. Fixtures use unique synthetic markers and conditional updates. Cleanup verifies the row belongs to the current run before deleting it through the RPC. If cleanup is refused or interrupted, inspect and reset the **disposable development fixtures only** before retrying. Existing rows block setup rather than being replaced.
+- Prepare the [discard RPC migration](../supabase/migrations/202612020001_discard_onboarding_draft.sql) in development. Verify schema, function ownership and grants, direct table policies, and the Realtime publication using the [release checklist](RELEASE_CHECKLIST.md). The current initialization path has an absent-row discard race and remains a release blocker.
+- Required scenarios cover RLS outcomes, discard eligibility and races, Realtime, foreground refresh, offline persistence and reconciliation, and device/tab auth. Live output reports fixed scenario names and safe observations. Screenshots, traces, videos, request dumps, and ordinary CI uploads are disabled. Missing credentials are **BLOCKED**, and failed, skipped, missing, or expected-failure scenarios cannot produce passing evidence.
 
 ### Layer C — Existing Financial Engine & Build Verification (`scripts/test-deployment.mjs`, `scratch/test_*.js`, `scratch/test_*.py`)
 - **Deployment Gate (`npm run test:deployment`)**: 16 tests verifying context separation (`prod` vs `dev`), fail-closed config validation, reproducible builds, CSP headers, and Service Worker precaching.
@@ -53,11 +55,14 @@ npm run test:e2e:report
 # Financial integrity & deployment gate suite only
 npm run qa:financial
 
-# Opt-in live dev Supabase integration tests (exits 0 with BLOCKED summary without creds unless REQUIRE_LIVE_INTEGRATION=1)
-npm run test:integration
+# Check JS syntax independently for each application, script, test, and configuration module
+npm run check:syntax
 
-# Strict live dev integration check (fails non-zero if credentials are missing)
-REQUIRE_LIVE_INTEGRATION=1 npm run test:integration
+# Optional live dev integration. With missing prerequisites it prints BLOCKED and exits 0.
+EM_DEV_ALLOW_MUTATIONS=1 npm run test:integration
+
+# Required live evidence for the exact clean candidate. Missing prerequisites fail.
+EM_DEV_ALLOW_MUTATIONS=1 REQUIRE_LIVE_INTEGRATION=1 npm run test:integration
 
 # Full deterministic release gate (forbids EXPECTED FAILURE, skipped tests, and .only; fails while any PROD blocker remains)
 npm run qa:release

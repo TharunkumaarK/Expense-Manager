@@ -63,6 +63,9 @@ function verifyOutput(files, environment) {
         assert.ok(licenses.includes(readFileSync(join(root, 'typefaces', notice), 'utf8').trim()));
     }
     assert.doesNotMatch(files['index.html'], /<script>|https:\/\/(?:cdn\.jsdelivr\.net|unpkg\.com)/);
+    const htmlBuildId = files['index.html'].match(/<meta name="expense-build-id" content="([a-f0-9]{20})">/)?.[1];
+    assert.ok(htmlBuildId, 'HTML has a generated build identifier');
+    assert.ok(files['sw.js'].includes(`const BUILD_ID = "${htmlBuildId}";`), 'worker and HTML identify the same build');
     assert.ok(Object.values(files).every(contents => !/sourceMappingURL=|sb_secret_[\w-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(contents)));
     const ref = projects[environment];
     const otherRef = projects[environment === 'development' ? 'production' : 'development'];
@@ -131,6 +134,10 @@ test('production build is reproducible and excludes developer files', t => {
     const first = output(dir);
     assert.equal(build(dir, 'production', 'main').status, 0);
     assert.deepEqual(output(dir), first);
+    const htmlFile = join(dir, 'index.html');
+    writeFileSync(htmlFile, readFileSync(htmlFile, 'utf8') + '\n<!-- synthetic build change -->');
+    assert.equal(build(dir, 'production', 'main').status, 0);
+    assert.notEqual(output(dir)['sw.js'].split('\n')[0], first['sw.js'].split('\n')[0]);
     assert.equal(build(dir, 'branch-deploy', 'test').status, 0);
     assert.notEqual(Object.keys(output(dir)).find(path => path.startsWith('assets/app-')),
         Object.keys(first).find(path => path.startsWith('assets/app-')));

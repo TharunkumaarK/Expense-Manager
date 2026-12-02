@@ -2195,6 +2195,11 @@ class App {
     }
 
     clearViewsOnLogout() {
+        const preview = document.getElementById('diagnostics-preview-wrap');
+        const report = document.getElementById('diagnostics-preview-text');
+        if (preview) preview.style.display = 'none';
+        if (report) report.textContent = '';
+        document.getElementById('btn-toggle-diagnostics-preview')?.setAttribute('aria-expanded', 'false');
         this._cancelLedgerSearchTimer();
         this.ledgerSearchQuery = '';
         this.cancelCurrentReportPrint();
@@ -10433,96 +10438,46 @@ class App {
     }
 
     buildDiagnosticsReport(swStateOverride = null) {
-        const sanitize = (val) => {
-            if (typeof window !== 'undefined' && window.appDiagnostics && typeof window.appDiagnostics.sanitizeCode === 'function') {
-                return window.appDiagnostics.sanitizeCode(String(val));
+        const allowed = (value, choices) => choices.includes(value) ? value : 'unavailable';
+        const boundedInteger = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+        const timestamp = value => {
+            if (typeof value !== 'string' || !/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) {
+                return 'unavailable';
             }
-            return String(val)
-                .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
-                .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[redacted-uuid]')
-                .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted-jwt]')
-                .replace(/(sb_(?:publishable|secret)_[A-Za-z0-9_-]+|service_role)/gi, '[redacted-key]')
-                .replace(/(access_token|refresh_token|password)=[^&\s]+/gi, '$1=[redacted]');
+            const date = new Date(value);
+            const time = date.getTime();
+            return time >= Date.UTC(2020, 0, 1) && time <= Date.now() + 300000 && date.toISOString() === value
+                ? value : 'unavailable';
         };
 
-        const env = (typeof window !== 'undefined' && window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.environment)
-            ? sanitize(window.SUPABASE_CONFIG.environment)
-            : 'unavailable';
-        const viewport = (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && Number.isFinite(window.innerHeight))
-            ? `${window.innerWidth}x${window.innerHeight}`
-            : 'unavailable';
-        const connectivity = (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean')
-            ? (navigator.onLine ? 'online' : 'offline')
-            : 'unavailable';
-        const swState = swStateOverride
-            || (typeof navigator !== 'undefined' && navigator.serviceWorker
-                ? (navigator.serviceWorker.controller?.state || this._lastSwState || 'unregistered')
-                : 'unavailable');
-
-        const authStatus = (typeof supabaseClient !== 'undefined')
-            ? (supabaseClient.session?.user ? 'signed_in' : 'signed_out')
-            : 'unavailable';
-
-        let syncStatus = 'unavailable';
-        let syncPending = 'unavailable';
-        let lastConfirmedSyncAt = 'unavailable';
-        let schemaVersion = 'unavailable';
-        if (typeof storage !== 'undefined') {
-            schemaVersion = (storage.state && Number.isFinite(Number(storage.state.schemaVersion)))
-                ? String(Number(storage.state.schemaVersion))
-                : 'unavailable';
-            if (typeof storage.getSyncPresentation === 'function') {
-                const pres = storage.getSyncPresentation();
-                syncStatus = sanitize(pres?.status || 'unavailable');
-                syncPending = typeof pres?.pending === 'boolean' ? String(pres.pending) : 'unavailable';
-                lastConfirmedSyncAt = pres?.lastConfirmedAt ? String(pres.lastConfirmedAt) : 'never';
-            }
-        }
-
-        const onboardingState = (typeof onboardingController !== 'undefined')
-            ? (onboardingController.isActive ? 'active' : 'inactive')
-            : 'unavailable';
-        const activeView = this.currentView ? sanitize(this.currentView) : 'unavailable';
-        const appVersionEl = typeof document !== 'undefined'
-            ? document.querySelector('#settings-sec-about .settings-control-wrap > div:nth-child(2)')
-            : null;
-        const appVersion = appVersionEl?.textContent?.trim()
-            ? sanitize(appVersionEl.textContent.trim().replace(/\s+/g, ' '))
-            : 'unavailable';
-
-        const events = (typeof window !== 'undefined' && window.appDiagnostics && typeof window.appDiagnostics.getEvents === 'function')
-            ? window.appDiagnostics.getEvents()
-            : [];
-
-        const lines = [
+        const env = allowed(window.SUPABASE_CONFIG?.environment, ['development', 'production']);
+        const viewport = [window.innerWidth, window.innerHeight].every(value => boundedInteger(value, 1, 16384))
+            ? `${window.innerWidth}x${window.innerHeight}` : 'unavailable';
+        const connectivity = navigator.onLine === true ? 'online' : navigator.onLine === false ? 'offline' : 'unavailable';
+        const swState = swStateOverride ?? navigator.serviceWorker?.controller?.state ?? this._lastSwState;
+        const authStatus = typeof supabaseClient === 'undefined' ? 'unavailable'
+            : supabaseClient.isRecoveryMode ? 'recovery' : supabaseClient.session?.user ? 'signed_in' : 'signed_out';
+        const sync = typeof storage === 'undefined' ? null : storage.getSyncPresentation();
+        const evidence = typeof storage === 'undefined' ? null : storage.getDiagnosticsSyncEvidence();
+        const version = typeof storage === 'undefined' ? null : storage.state?.schemaVersion;
+        const events = typeof appDiagnostics === 'undefined' ? [] : appDiagnostics.getEvents();
+        return [
             'Expense Manager Privacy-Safe Diagnostics',
-            `generatedAt: ${new Date().toISOString()}`,
-            `appVersion: ${appVersion}`,
+            `buildId: ${typeof applicationBuildId === 'undefined' ? 'unavailable' : applicationBuildId}`,
             `environment: ${env}`,
             `viewport: ${viewport}`,
             `connectivity: ${connectivity}`,
-            `serviceWorker: ${sanitize(swState)}`,
+            `serviceWorker: ${allowed(swState, ['unavailable', 'unregistered', 'registered', 'parsed', 'installing',
+                'installed', 'activating', 'activated', 'redundant'])}`,
             `authStatus: ${authStatus}`,
-            `onboardingState: ${onboardingState}`,
-            `activeView: ${activeView}`,
-            `schemaVersion: ${schemaVersion}`,
-            `syncStatus: ${syncStatus}`,
-            `syncPending: ${syncPending}`,
-            `lastConfirmedSyncAt: ${lastConfirmedSyncAt}`,
-            `recentErrorCodes: ${events.length === 0 ? 'none' : ''}`
-        ];
-        if (events.length > 0) {
-            for (const ev of events) {
-                lines.push(`- ${ev.at || 'unavailable'} [${sanitize(ev.source || 'app')}] ${sanitize(ev.code || 'UNKNOWN_ERROR')}`);
-            }
-        }
-
-        return lines.join('\n')
-            .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
-            .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[redacted-uuid]')
-            .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted-jwt]')
-            .replace(/(sb_(?:publishable|secret)_[A-Za-z0-9_-]+|service_role)/gi, '[redacted-key]')
-            .replace(/(access_token|refresh_token|password)=[^&\s]+/gi, '$1=[redacted]');
+            `schemaVersion: ${boundedInteger(version, 1, 255) ? version : 'unavailable'}`,
+            `syncStatus: ${allowed(sync?.status, ['IDLE', 'LOCAL_SAVED', 'SYNC_PENDING', 'SYNCING', 'CONFIRMED',
+                'FAILED', 'CONFLICT', 'OFFLINE'])}`,
+            `syncPending: ${typeof evidence?.pending === 'boolean' ? evidence.pending : 'unavailable'}`,
+            `lastConfirmedSyncAt: ${timestamp(evidence?.lastConfirmedAt)}`,
+            `recentErrorCodes: ${events.length === 0 ? 'none' : ''}`,
+            ...events.map(event => `- [${event.source}] ${event.code}`)
+        ].join('\n');
     }
 
     async toggleDiagnosticsPreview() {
@@ -10533,7 +10488,9 @@ class App {
 
         const isHidden = wrap.style.display === 'none' || !wrap.style.display;
         if (isHidden) {
+            const generation = supabaseClient._sessionGeneration;
             const swState = await this._resolveServiceWorkerDiagnosticState();
+            if (generation !== supabaseClient._sessionGeneration) return;
             pre.textContent = this.buildDiagnosticsReport(swState);
             wrap.style.display = 'block';
             if (btn) btn.setAttribute('aria-expanded', 'true');
@@ -10544,7 +10501,9 @@ class App {
     }
 
     async copyDiagnosticsReport() {
+        const generation = supabaseClient._sessionGeneration;
         const swState = await this._resolveServiceWorkerDiagnosticState();
+        if (generation !== supabaseClient._sessionGeneration) return;
         const report = this.buildDiagnosticsReport(swState);
         const wrap = document.getElementById('diagnostics-preview-wrap');
         const pre = document.getElementById('diagnostics-preview-text');

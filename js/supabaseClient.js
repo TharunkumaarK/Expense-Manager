@@ -53,52 +53,63 @@ if (
     throw new Error('[Supabase Security] Privileged secret or service-role keys detected in client configuration! Execution halted.');
 }
 
-const appDiagnostics = {
-    _maxEvents: 12,
-    _events: [],
+const applicationBuildId = (() => {
+    const id = document.querySelector('meta[name="expense-build-id"]')?.content;
+    return typeof id === 'string' && /^[0-9a-f]{20}$/.test(id) ? id : 'unavailable';
+})();
 
-    sanitizeCode(value) {
-        if (!value || typeof value !== 'string') return 'UNKNOWN_ERROR';
-        let cleaned = value
-            .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
-            .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[redacted-uuid]')
-            .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted-jwt]')
-            .replace(/(sb_(?:publishable|secret)_[A-Za-z0-9_-]+|service_role)/gi, '[redacted-key]')
-            .replace(/(access_token|refresh_token|password)=[^&\s]+/gi, '$1=[redacted]');
-        if (cleaned.length > 64) cleaned = `${cleaned.slice(0, 64)}...`;
-        return cleaned.replace(/[^A-Za-z0-9_.:/\- ]/g, '').trim() || 'UNKNOWN_ERROR';
-    },
-
-    record(source, code) {
-        const safeSource = this.sanitizeCode(source || 'app');
-        const safeCode = this.sanitizeCode(String(code || 'UNKNOWN_ERROR'));
-        this._events.push({
-            at: new Date().toISOString(),
-            source: safeSource,
-            code: safeCode
-        });
-        if (this._events.length > this._maxEvents) {
-            this._events.splice(0, this._events.length - this._maxEvents);
+const appDiagnostics = (() => {
+    const sources = new Set([
+        'auth.getSession', 'auth.callback', 'auth.signin', 'auth.signup', 'auth.submit',
+        'auth.resend', 'auth.signOut', 'auth.recover', 'syncFromSupabase'
+    ]);
+    const codes = new Set([
+        'SESSION_READ_ERROR', 'CALLBACK_ERROR', 'IDENTITIES_EMPTY', 'AUTH_NETWORK_EXCEPTION',
+        'NETWORK_ERROR', 'RESEND_EXCEPTION', 'SIGNOUT_ERROR', 'SYNC_FETCH_ERROR',
+        'signin_error', 'signup_error', 'resend_error', 'recover_error', 'invalid_grant',
+        'email_not_confirmed', 'invalid_credentials', 'over_email_send_rate_limit',
+        'over_request_rate_limit', 'weak_password', 'user_already_exists', 'email_exists',
+        'otp_expired', 'access_denied', 'session_not_found', 'refresh_token_not_found',
+        'refresh_token_already_used', 'bad_jwt', 'unexpected_failure', '42501', '23505',
+        'PGRST003', 'PGRST116', 'PGRST301', 'PGRST302'
+    ]);
+    const events = [];
+    return Object.freeze({
+        record(source, code) {
+            events.push({
+                source: sources.has(source) ? source : 'unknown_source',
+                code: codes.has(code) ? code : 'UNKNOWN_ERROR'
+            });
+            if (events.length > 12) events.shift();
+        },
+        getEvents() {
+            return events.map(event => ({ ...event }));
+        },
+        clear() {
+            events.length = 0;
         }
-    },
-
-    getEvents() {
-        return this._events.map(ev => ({ ...ev }));
-    }
-};
+    });
+})();
 window.appDiagnostics = appDiagnostics;
 
 const supabaseClient = {
     client: window.supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.publishableKey, {
         global: {
-            fetch(input, options) {
+            async fetch(input, options) {
                 const url = new URL(input instanceof Request ? input.url : input);
-                if (url.pathname === '/auth/v1/logout') {
-                    const timeout = AbortSignal.timeout(12000);
-                    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-                    return fetch(input, { ...options, signal });
+                if (url.pathname !== '/auth/v1/logout') return fetch(input, options);
+                const controller = new AbortController();
+                const parent = options?.signal || (input instanceof Request ? input.signal : null);
+                const abort = () => controller.abort();
+                if (parent?.aborted) abort();
+                else parent?.addEventListener('abort', abort, { once: true });
+                const timer = setTimeout(abort, 12000);
+                try {
+                    return await fetch(input, { ...options, signal: controller.signal });
+                } finally {
+                    clearTimeout(timer);
+                    parent?.removeEventListener('abort', abort);
                 }
-                return fetch(input, options);
             }
         }
     }),
@@ -151,7 +162,8 @@ const supabaseClient = {
         this.pendingConfirmationEmail = '';
         if (typeof onboardingController !== 'undefined') onboardingController.resetForSession();
         if (typeof storage !== 'undefined') storage.onUserLogout();
-        document.getElementById('logout-dialog')?.close();
+        this._closeLogoutDialog();
+        appDiagnostics.clear();
         if (typeof app !== 'undefined') {
             app._hasInit = false;
             app.clearViewsOnLogout?.();
@@ -605,6 +617,12 @@ const supabaseClient = {
         }
     },
 
+    _closeLogoutDialog() {
+        const dialog = document.getElementById('logout-dialog');
+        if (typeof dialog?.close === 'function') dialog.close();
+        else dialog?.removeAttribute('open');
+    },
+
     handleLogout({ afterDiscard = false } = {}) {
         if (this._logoutPromise) return this._logoutPromise;
         const dialog = document.getElementById('logout-dialog');
@@ -612,7 +630,13 @@ const supabaseClient = {
         const retry = document.getElementById('logout-retry');
         this._signingOutUserId = this.session?.user?.id ?? null;
         this._stopCloudWatch();
-        if (!dialog.open) dialog.showModal();
+        if (!dialog.open && !dialog.hasAttribute('open')) {
+            if (typeof dialog.showModal === 'function') dialog.showModal();
+            else {
+                dialog.setAttribute('open', '');
+                dialog.classList.add('logout-dialog-fallback');
+            }
+        }
         status.textContent = afterDiscard ? 'Setup discarded. Signing out…' : 'Signing out…';
         retry.disabled = true;
         retry.onclick = () => this.handleLogout({ afterDiscard });
@@ -641,7 +665,7 @@ const supabaseClient = {
             }
 
             this._setSession(null, false);
-            dialog.close();
+            this._closeLogoutDialog();
             this.setAuthMode('signin');
             await this.updateUI(false);
             const remoteFailed = Boolean(remoteError);
