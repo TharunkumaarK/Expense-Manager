@@ -1984,6 +1984,14 @@ class StorageManager {
         return query.retry ? query.retry(false) : query;
     }
 
+    _initializationGenerationKey() {
+        return `${this.getActiveStorageKey()}_init_generation`;
+    }
+
+    _isInitializationGeneration(value) {
+        return typeof value === 'string' && /^(0|[1-9][0-9]{0,18})$/.test(value);
+    }
+
     syncFromSupabase() {
         const userId = typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id;
         if (!userId || supabaseClient._logoutPromise) return Promise.resolve(false);
@@ -1994,8 +2002,21 @@ class StorageManager {
             let initialize = false;
             let changed = false;
             try {
-                const { data, error } = await this._fetchCloudRow(userId);
+                let { data, error } = await this._fetchCloudRow(userId);
                 if (!isCurrent()) return false;
+                let initializationGeneration;
+                if (!error && data === null) {
+                    const observed = await supabaseClient.client.rpc('get_app_state_initialization_generation', {
+                        expected_user_id: userId
+                    });
+                    if (!isCurrent()) return false;
+                    if (observed.error) error = observed.error;
+                    else if (observed.data === null) {
+                        // A row appeared after the initial read. Use normal reconciliation.
+                        ({ data, error } = await this._fetchCloudRow(userId));
+                        if (!isCurrent()) return false;
+                    } else initializationGeneration = observed.data;
+                }
                 await this._withLocalSyncLock(isCurrent, () => {
                     if (draftEpoch !== this.getOnboardingDraftEpoch()) return;
                     const wasInitialized = this.initialSyncDone;
@@ -2027,6 +2048,17 @@ class StorageManager {
                     if (lineage.base || this.lastConfirmedCloudRevision || this.activeConflict || lineage.kind === 'review') {
                         return fail('Previously confirmed cloud records are missing.');
                     }
+                    if (!this._isInitializationGeneration(initializationGeneration)) {
+                        return fail('Could not verify the current onboarding generation. Retry the cloud check.');
+                    }
+                    const initializationKey = this._initializationGenerationKey();
+                    const storedGeneration = localStorage.getItem(initializationKey);
+                    // Only a blank device can start with a new generation. Pre-fence drafts may bind to zero once.
+                    if (this._lastStoredState && (storedGeneration ?? '0') !== initializationGeneration) {
+                        return fail('This setup was discarded on another device. The local copy was kept.');
+                    }
+                    if (storedGeneration !== initializationGeneration) localStorage.setItem(initializationKey, initializationGeneration);
+
                     if (this.isEstablishedLegacyFinancialData(this.state)) {
                         // Only an account-scoped snapshot or a verified legacy import can reach here.
                         const raw = this._lastStoredState && JSON.parse(this._lastStoredState);
@@ -2097,6 +2129,7 @@ class StorageManager {
         let lineage;
         let base;
         let previousStatus;
+        let initializationGeneration;
         try {
             await this._withLocalSyncLock(isCurrent, () => {
                 if (!this._reloadForCloudSync() || !this._lastStoredState) return;
@@ -2109,6 +2142,19 @@ class StorageManager {
                 base = options.base || this._pendingBase(lineage);
                 if (!options.isInitialization && (!this._validBase(base) ||
                     (base.revision === null && !(options.updatedAt || base.updatedAt)))) return;
+
+                if (options.isInitialization) {
+                    initializationGeneration = localStorage.getItem(this._initializationGenerationKey());
+                    if (!this._isInitializationGeneration(initializationGeneration)) {
+                        this._syncFailure('Could not verify the current onboarding generation. Retry the cloud check.');
+                        return;
+                    }
+                }
+                const updatedAt = options.updatedAt || base?.updatedAt;
+                if (options.allowOnboardingPersist && !options.isInitialization && !updatedAt) {
+                    this._syncFailure('Could not verify the existing onboarding record. Retry the cloud check.');
+                    return;
+                }
 
                 outbound = JSON.parse(JSON.stringify(this.state));
                 delete outbound._localSync;
@@ -2131,21 +2177,30 @@ class StorageManager {
             });
             if (!isCurrent() || !outbound) return false;
 
-            const table = supabaseClient.client.from('app_state');
-            const body = { state: outbound, updated_at: new Date().toISOString() };
             let query;
             if (options.isInitialization) {
-                query = table.insert({ user_id: userId, ...body });
+                // This generation belongs to the draft before launch. Never refresh it on retry.
+                query = supabaseClient.client.rpc('initialize_app_state', {
+                    expected_user_id: userId,
+                    expected_generation: initializationGeneration,
+                    initial_state: outbound
+                });
             } else {
-                query = table.update(body).eq('user_id', userId);
+                const updatedAt = options.updatedAt || (options.allowOnboardingPersist ? base.updatedAt : null);
+                query = supabaseClient.client.from('app_state')
+                    .update({ state: outbound, updated_at: new Date().toISOString() }).eq('user_id', userId);
                 query = base.revision === null
-                    ? query.is('state->>revision', null).eq('updated_at', options.updatedAt || base.updatedAt)
+                    ? query.is('state->>revision', null).eq('updated_at', updatedAt || base.updatedAt)
                     : query.eq('state->>revision', base.revision);
-                if (base.revision !== null && options.updatedAt) query = query.eq('updated_at', options.updatedAt);
+                if (base.revision !== null && updatedAt) query = query.eq('updated_at', updatedAt);
+                query = query.select('user_id, state, updated_at');
             }
 
-            const { data, error } = await query.select('user_id, state, updated_at');
+            const { data, error } = await query;
             if (!isCurrent()) return false;
+            if (options.isInitialization && error?.code === 'PT409') {
+                return this._syncFailure('This setup was discarded on another device. The local copy was kept.');
+            }
             let row = Array.isArray(data) && data.length === 1 ? data[0] : null;
             if (error || !row) {
                 if (!(options.isInitialization && error?.code === '23505') &&
@@ -3781,6 +3836,7 @@ class StorageManager {
                 localStorage.setItem(`${key}_onboarding_epoch`, nextEpoch);
                 cleanupEpoch = nextEpoch;
                 localStorage.removeItem(this._getSyncMetaKey());
+                localStorage.removeItem(this._initializationGenerationKey());
                 localStorage.removeItem(key);
                 this._invalidateCloudWork();
                 this._lastStoredState = null;

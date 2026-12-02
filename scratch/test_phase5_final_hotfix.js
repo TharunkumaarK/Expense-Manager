@@ -1140,6 +1140,7 @@ async function runHotfixTests() {
         const { sm, context } = setupSyncEnvironment();
         sm.state.revision = 1;
         sm._saveDataDirect();
+        context.localStorage.setItem(sm._initializationGenerationKey(), '2');
 
         let insertedPayload = null;
         const deferredInit = createDeferred();
@@ -1147,14 +1148,13 @@ async function runHotfixTests() {
         context.supabaseClient = {
             session: { user: { id: 'user_test_revs' } },
             client: {
-                from: () => ({
-                    insert: (p) => {
-                        insertedPayload = p.state;
-                        return {
-                            select: () => deferredInit.promise
-                        };
-                    }
-                })
+                rpc: (name, payload) => {
+                    assert(name === 'initialize_app_state', 'B13: Initialization uses the fenced RPC');
+                    assert(payload.expected_user_id === 'user_test_revs' && payload.expected_generation === '2',
+                        'B13: The request carries the original account and generation');
+                    insertedPayload = payload.initial_state;
+                    return deferredInit.promise;
+                }
             }
         };
 

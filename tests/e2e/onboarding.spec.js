@@ -43,7 +43,8 @@ test.describe('Onboarding Wizard and Account Customization', () => {
         await expect(page.locator('#onboarding-live-showcase .auth-card-jp .auth-card-balance')).toContainText('250,000');
 
         // Verify draft is saved locally WITHOUT writing incomplete draft to Supabase
-        const prematureWrites = backend.requests.filter(r => r.pathname === '/rest/v1/app_state' && (r.method === 'POST' || r.method === 'PATCH'));
+        const prematureWrites = backend.requests.filter(request => request.pathname === initializationPath ||
+            (request.pathname === '/rest/v1/app_state' && ['POST', 'PATCH'].includes(request.method)));
         expect(prematureWrites).toHaveLength(0);
 
         // Reload mid-onboarding -> Step 3 and opening balance preserved
@@ -204,6 +205,7 @@ const SETUP_USER = '11111111-1111-4111-8111-111111111111';
 const OTHER_USER = '33333333-3333-4333-8333-333333333333';
 const draftKey = `${DEV_APP_STORAGE_PREFIX}_${SETUP_USER}`;
 const rpcPath = '/rest/v1/rpc/discard_onboarding_draft';
+const initializationPath = '/rest/v1/rpc/initialize_app_state';
 
 async function openExit(page) {
     await page.getByRole('button', { name: 'Exit setup' }).click();
@@ -272,7 +274,8 @@ test('@mobile every setup step offers exit, cancellation preserves the draft, an
     await expect(page.locator('.onboarding-balance-input[data-wallet-id="Salary Account"]')).toHaveValue('654321');
     await page.locator('#onboarding-back-btn').click();
     await expect(page.locator('.onboarding-budget-card', { hasText: 'Japan Monthly Budget' }).locator('input[type="number"]')).toHaveValue('71000');
-    expect(backend.requests.filter(request => request.pathname === '/rest/v1/app_state' && request.method !== 'GET')).toHaveLength(0);
+    expect(backend.requests.filter(request => request.pathname === initializationPath ||
+        (request.pathname === '/rest/v1/app_state' && request.method !== 'GET'))).toHaveLength(0);
 });
 
 for (const withCloudRow of [true, false]) {
@@ -508,4 +511,90 @@ test('a browser without native dialogs can still save setup and sign out', async
     expect(backend.requests.filter(request => request.pathname === rpcPath)).toHaveLength(0);
     await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
     await expect(page.locator('#onboarding-step-title')).toHaveText('Monthly Budgets');
+});
+
+test('an initialization already in flight cannot recreate onboarding discarded on another device', async ({ browser }) => {
+    const backend = createMockSupabaseBackend();
+    const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
+    const [first, second] = await Promise.all(contexts.map(async context => {
+        await backend.install(context);
+        const page = await context.newPage();
+        await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+        return page;
+    }));
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await first.route(url => ['/rest/v1/app_state', initializationPath].includes(url.pathname), async route => {
+        if (route.request().method() === 'POST') {
+            started.resolve();
+            await release.promise;
+        }
+        await route.fallback();
+    });
+    const launch = async page => {
+        for (let step = 1; step <= 4; step++) await page.locator('#onboarding-next-btn').click();
+    };
+    try {
+        await launch(first);
+        await started.promise;
+        await confirmDiscard(second);
+        await second.getByRole('button', { name: 'Discard & sign out' }).click();
+        await expect(second.locator('#auth-screen')).toBeVisible();
+        release.resolve();
+        await expect(first.locator('#onboarding-error-banner')).toContainText('discarded on another device');
+        expect(backend.getCloudState()).toBeNull();
+
+        await first.locator('#onboarding-next-btn').click();
+        await expect(first.locator('#onboarding-error-banner')).toContainText('discarded on another device');
+        await first.reload();
+        await expect(first.locator('#sync-error-details')).toContainText('discarded on another device');
+        expect(backend.getCloudState()).toBeNull();
+
+        await loginViaUI(second, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+        await launch(second);
+        await expect(second.locator('#app-content')).toBeVisible();
+        expect(backend.getCloudState()?.preferences.onboardingCompleted).toBe(true);
+    } finally {
+        release.resolve();
+        await Promise.all(contexts.map(context => context.close()));
+    }
+});
+
+test('retry recovers an initialization committed before the acknowledgment was lost', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend();
+    await backend.install(context);
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    backend.afterStateWrite = () => {
+        backend.afterStateWrite = null;
+        return { abort: 'internetdisconnected' };
+    };
+
+    for (let step = 1; step <= 4; step++) await page.locator('#onboarding-next-btn').click();
+    await expect(page.locator('#onboarding-next-text')).toHaveText(/Retry Cloud Sync/i);
+    const committed = backend.getCloudState();
+    expect(committed?.preferences.onboardingCompleted).toBe(true);
+    await page.locator('#onboarding-next-btn').click();
+    await expect(page.locator('#app-content')).toBeVisible();
+    // Dashboard startup can advance the month and normalize configuration after the recovered ack.
+    expect(backend.getCloudState().wallets).toEqual(committed.wallets);
+    expect(backend.getCloudState().transactions).toEqual(committed.transactions);
+    const writes = backend.requests.filter(request => request.pathname === initializationPath);
+    expect(writes).toHaveLength(2);
+    expect(writes[1].body.expected_generation).toBe(writes[0].body.expected_generation);
+    expect(writes[1].body.initial_state).toEqual(writes[0].body.initial_state);
+});
+
+test('an existing cloud draft completes through a conditional update', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend({ initialCloudState: cloudDraft() });
+    const timestamp = backend.appStateRows.get(SETUP_USER).updated_at;
+    await backend.install(context);
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    for (let step = 2; step <= 4; step++) await page.locator('#onboarding-next-btn').click();
+    await expect(page.locator('#app-content')).toBeVisible();
+    const write = backend.requests.find(request => request.method === 'PATCH' && request.pathname === '/rest/v1/app_state');
+    const filters = new URLSearchParams(write.search);
+    expect(filters.get('state->>revision')).toBe('eq.4');
+    expect(filters.get('updated_at')).toBe(`eq.${timestamp}`);
+    expect(backend.getCloudState().preferences.onboardingCompleted).toBe(true);
+    expect(backend.requests.some(request => request.pathname === initializationPath)).toBe(false);
 });

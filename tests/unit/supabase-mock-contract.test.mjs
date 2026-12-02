@@ -166,13 +166,54 @@ assertTest('draft discard RPC matches authenticated owner and protects ambiguous
     assert.deepEqual(backend.getCloudState(USER_B), draft);
 
     const withTransactions = { ...draft, transactions: [{ id: 'pending-financial-record' }] };
-    backend.setCloudState(USER_A, withTransactions);
-    assert.equal((await discard(USER_A)).data, 'protected');
-    assert.deepEqual(backend.getCloudState(USER_A), withTransactions);
     backend.setCloudState(USER_A, { ...draft, unknownHistory: [] });
     assert.equal((await discard(USER_A)).data, 'protected');
     backend.setCloudState(USER_A, draft);
     assert.equal((await discard(USER_A)).data, 'deleted');
     assert.equal((await discard(USER_A)).data, 'absent');
+    backend.setCloudState(USER_A, withTransactions);
+    assert.equal((await discard(USER_A)).data, 'protected');
+    assert.deepEqual(backend.getCloudState(USER_A), withTransactions);
+    const updated = await client.from('app_state').update({ state: draft, onboarding_discard_protected: false })
+        .eq('user_id', USER_A).select('state');
+    assert.equal(updated.error, null);
+    assert.deepEqual(updated.data[0].state, draft);
+    assert.equal((await discard(USER_A)).data, 'protected');
+    assert.deepEqual(backend.getCloudState(USER_A), draft);
     assert.deepEqual(backend.getCloudState(USER_B), draft);
+});
+
+assertTest('initialization fence rejects stale and cross-account writes and permits fresh account creation', async () => {
+    const backend = createMockSupabaseBackend({ userId: USER_A });
+    const a = makeAuthedClient(backend, { userId: USER_A, email: 'qa-user@example.test' });
+    const b = makeAuthedClient(backend, { userId: USER_B, email: 'userb@example.test' });
+    const snapshot = { revision: 2, preferences: { onboardingCompleted: true } };
+    const observe = (client, expected_user_id = USER_A) =>
+        client.rpc('get_app_state_initialization_generation', { expected_user_id });
+    const initialize = (client, expected_generation, expected_user_id = USER_A) =>
+        client.rpc('initialize_app_state', { expected_user_id, expected_generation, initial_state: snapshot });
+    const discard = () => a.rpc('discard_onboarding_draft', { expected_user_id: USER_A });
+
+    const { data: old } = await observe(a);
+    assert.equal(old, '0');
+    assert.equal((await discard()).data, 'absent');
+    assert.equal((await discard()).data, 'absent');
+    assert.equal((await initialize(a, old)).error.code, 'PT409');
+    assert.equal((await observe(b)).error.code, '42501');
+    assert.equal((await initialize(b, '2')).error.code, '42501');
+    assert.equal((await a.from('app_state').insert({ user_id: USER_A, state: snapshot })).error.code, '42501');
+    assert.equal(backend.getCloudState(USER_A), null);
+
+    const { data: fresh } = await observe(a);
+    assert.equal(fresh, '2');
+    const accepted = await initialize(a, fresh);
+    assert.equal(accepted.error, null);
+    assert.deepEqual(accepted.data[0].state, snapshot);
+    assert.equal((await initialize(a, fresh)).error.code, '23505');
+    assert.equal((await observe(a)).data, null);
+    assert.equal((await discard()).data, 'protected');
+    assert.equal((await a.from('app_state').delete().eq('user_id', USER_A)).error.code, '42501');
+    assert.equal((await a.from('app_state').update({ user_id: USER_B }).eq('user_id', USER_A)).error.code, '42501');
+    assert.deepEqual(backend.getCloudState(USER_A), snapshot);
+    assert.equal(backend.getCloudState(USER_B), null);
 });

@@ -90,10 +90,9 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 ### PROD-011 — Onboarding exit and draft management
 
 - **Priority:** P1
-- **Status:** Application and mock coverage implemented. Live cloud discard is **BLOCKED** pending the development migration, live authorization verification, and an absent-row initialization fence.
-- The revised RPC checks authenticated ownership, locks existing rows, validates known draft fields, and rejects completed, financial, or ambiguous records. Direct table DELETE permissions and the actual development schema require live inspection.
-- The client coordinates writes on the same browser. A first-state INSERT prepared on a separate device can still arrive after discard acknowledged a missing row. The mandatory integration suite explicitly checks this outcome. See [release prerequisites](RELEASE_CHECKLIST.md).
-- No live suite ran in Phase 2B.3 because the four disposable-account credentials were unavailable. Live RLS, Realtime, SMTP, and Safari/PWA verification remain outstanding.
+- **Status:** Initialization/discard fence implemented with deterministic coverage. Live cloud discard remains **BLOCKED** pending migration application and development verification.
+- The server serializes initialization and discard by account and advances the generation after successful discard, including when no row exists. The client preserves the original generation on retry and reload. The RPC protects completed and historical records even if their current payload resembles a draft.
+- The mandatory integration suite checks cross-account access, direct table permissions, stale and fresh initialization, and discard races. Follow the [ordered development setup](RELEASE_CHECKLIST.md#2-required-live-development-evidence). Live credentials and schema evidence were unavailable; live RLS, Realtime, SMTP, and Safari/PWA remain outstanding.
 
 ### Outstanding Phase 2A review
 

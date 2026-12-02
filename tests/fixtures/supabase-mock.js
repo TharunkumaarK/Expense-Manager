@@ -48,6 +48,15 @@ function parseBearerUser(authHeader) {
     }
 }
 
+function hasEstablishedRecords(state) {
+    const optionalEmpty = (value, empty) => value === undefined || JSON.stringify(value) === empty;
+    return !(state?.preferences?.onboardingCompleted === false &&
+        (state.currentMonthKey === undefined || state.currentMonthKey === '') &&
+        JSON.stringify(state.transactions) === '[]' && JSON.stringify(state.closedMonths) === '{}' &&
+        optionalEmpty(state.history, '[]') && optionalEmpty(state.reportSnapshots, '{}') &&
+        (state.loanConfig?.duesPaid === undefined || state.loanConfig.duesPaid === 0));
+}
+
 export function createMockSupabaseBackend({
     email = 'qa-user@example.test',
     password = 'TestPassword123!',
@@ -68,7 +77,13 @@ export function createMockSupabaseBackend({
     }
 
     const appStateRows = new Map();
+    const initializationGenerations = new Map();
+    const discardProtected = new Set();
+    const protectEstablished = (id, state) => {
+        if (hasEstablishedRecords(state)) discardProtected.add(id);
+    };
     if (initialCloudState) {
+        protectEstablished(userId, initialCloudState);
         appStateRows.set(userId, {
             user_id: userId,
             state: JSON.parse(JSON.stringify(initialCloudState)),
@@ -114,6 +129,7 @@ export function createMockSupabaseBackend({
             const normEmail = userEmail.toLowerCase();
             users.set(normEmail, { id, email: normEmail, password: userPassword, confirmed });
             if (cloudState) {
+                protectEstablished(id, cloudState);
                 appStateRows.set(id, {
                     user_id: id,
                     state: JSON.parse(JSON.stringify(cloudState)),
@@ -123,6 +139,7 @@ export function createMockSupabaseBackend({
         },
 
         setCloudState(uid, state) {
+            protectEstablished(uid, state);
             appStateRows.set(uid, {
                 user_id: uid,
                 state: JSON.parse(JSON.stringify(state)),
@@ -383,7 +400,9 @@ export function createMockSupabaseBackend({
                 return { status: 204, headers: {}, body: '' };
             }
 
-            if (url.pathname === '/rest/v1/rpc/discard_onboarding_draft' && method === 'POST') {
+            const rpc = url.pathname.replace('/rest/v1/rpc/', '');
+            if (method === 'POST' && url.pathname.startsWith('/rest/v1/rpc/') &&
+                ['discard_onboarding_draft', 'get_app_state_initialization_generation', 'initialize_app_state'].includes(rpc)) {
                 const auth = parseBearerUser(normHeaders.authorization);
                 const response = (status, data) => ({
                     status, headers: { 'content-type': 'application/json' }, body: JSON.stringify(data)
@@ -391,9 +410,38 @@ export function createMockSupabaseBackend({
                 if (!auth || auth.expired || auth.userId !== body?.expected_user_id) {
                     return response(403, { code: '42501', message: 'Account does not match the authenticated session' });
                 }
-                await backend.beforeDiscard?.(auth.userId);
-                const state = appStateRows.get(auth.userId)?.state;
-                if (!state) return response(200, 'absent');
+
+                const id = auth.userId;
+                const generation = () => initializationGenerations.get(id) ?? 0n;
+                if (rpc === 'get_app_state_initialization_generation') {
+                    return response(200, appStateRows.has(id) ? null : generation().toString());
+                }
+                if (rpc === 'initialize_app_state') {
+                    if (body.expected_generation !== generation().toString()) {
+                        return response(409, { code: 'PT409', message: 'Onboarding initialization was superseded by discard' });
+                    }
+                    if (!body.initial_state || typeof body.initial_state !== 'object' || Array.isArray(body.initial_state)) {
+                        return response(400, { code: '22023', message: 'Initial app_state must be a JSON object' });
+                    }
+                    if (appStateRows.has(id)) {
+                        return response(409, { code: '23505', message: 'app_state already exists' });
+                    }
+                    const saved = { user_id: id, state: body.initial_state, updated_at: new Date().toISOString() };
+                    appStateRows.set(id, saved);
+                    protectEstablished(id, saved.state);
+                    backend.emitRealtime(id, saved.state, 'INSERT');
+                    const override = await backend.afterStateWrite?.(saved);
+                    return override?.abort ? override : response(200, [saved]);
+                }
+
+                // Race injection runs before the lock. The decision and generation change are atomic.
+                await backend.beforeDiscard?.(id);
+                const state = appStateRows.get(id)?.state;
+                if (!state) {
+                    initializationGenerations.set(id, generation() + 1n);
+                    return response(200, 'absent');
+                }
+                if (discardProtected.has(id)) return response(200, 'protected');
                 const draftFields = new Set([
                     'schemaVersion', 'revision', 'currentMonthKey', 'jpTotalBudget', 'inTotalBudget',
                     'preferences', 'budgets', 'wallets', 'categories', 'loanConfig', 'transactions',
@@ -415,7 +463,8 @@ export function createMockSupabaseBackend({
                     Object.keys(state).some(key => !draftFields.has(key))) {
                     return response(200, 'protected');
                 }
-                appStateRows.delete(auth.userId);
+                appStateRows.delete(id);
+                initializationGenerations.set(id, generation() + 1n);
                 return response(200, 'deleted');
             }
 
@@ -476,44 +525,12 @@ export function createMockSupabaseBackend({
                     };
                 }
 
-                if (method === 'POST') {
-                    const row = Array.isArray(body) ? body[0] : body;
-                    const uid = row?.user_id || actingUserId;
-                    if (uid !== actingUserId) {
-                        return {
-                            status: 403,
-                            headers: { 'content-type': 'application/json' },
-                            body: JSON.stringify({
-                                code: '42501',
-                                message: 'new row violates row-level security policy for table "app_state"'
-                            })
-                        };
-                    }
-                    if (appStateRows.has(uid) && !(normHeaders.prefer || '').includes('resolution=merge-duplicates')) {
-                        return {
-                            status: 409,
-                            headers: { 'content-type': 'application/json' },
-                            body: JSON.stringify({
-                                code: '23505',
-                                message: 'duplicate key value violates unique constraint'
-                            })
-                        };
-                    }
-                    const saved = {
-                        user_id: uid,
-                        state: row.state,
-                        updated_at: row.updated_at || new Date().toISOString()
+                if (method === 'POST' || method === 'DELETE') {
+                    return {
+                        status: 403,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ code: '42501', message: 'Use the account-state RPC' })
                     };
-                    appStateRows.set(uid, saved);
-                    backend.emitRealtime(uid, saved.state, 'INSERT');
-                    if (returnRep) {
-                        return {
-                            status: 201,
-                            headers: { 'content-type': 'application/json' },
-                            body: JSON.stringify(isSingle ? saved : [saved])
-                        };
-                    }
-                    return { status: 201, headers: {}, body: '' };
                 }
 
                 if (method === 'PATCH') {
@@ -556,6 +573,11 @@ export function createMockSupabaseBackend({
                     }
 
                     const existing = matched[0];
+                    if (Object.hasOwn(body, 'user_id') && body.user_id !== existing.user_id) {
+                        return { status: 403, headers: { 'content-type': 'application/json' },
+                            body: JSON.stringify({ code: '42501', message: 'The account owning app_state cannot change' }) };
+                    }
+                    protectEstablished(existing.user_id, body.state);
                     const updated = {
                         user_id: existing.user_id,
                         state: body.state,

@@ -53,12 +53,16 @@ export async function ownerRow(account) {
     return data;
 }
 
-export function insertRequest(client, id, state) {
-    return client.from('app_state').insert({ user_id: id, state, updated_at: new Date().toISOString() }).select(fields);
-}
+export const initializationGeneration = (client, expected_user_id) =>
+    client.rpc('get_app_state_initialization_generation', { expected_user_id });
+
+export const initializeRequest = (client, expected_user_id, expected_generation, initial_state) =>
+    client.rpc('initialize_app_state', { expected_user_id, expected_generation, initial_state });
 
 export async function insertOwn(account, state) {
-    const { data, error } = await insertRequest(account.client, account.id, state);
+    const observed = await initializationGeneration(account.client, account.id);
+    requireSafe(!observed.error && typeof observed.data === 'string', 'Synthetic initialization required an empty account');
+    const { data, error } = await initializeRequest(account.client, account.id, observed.data, state);
     requireSafe(!error && data?.length === 1 && data[0].user_id === account.id, 'Synthetic fixture insert was not acknowledged');
     return data[0];
 }
@@ -97,7 +101,7 @@ export async function discardAs(account, expected, info) {
     requireSafe(!error && data === expected, 'Discard result did not match the expected contract');
 }
 
-export async function withDisposableAccounts(info, run) {
+export async function prepareDisposableAccounts(info) {
     const a = await loginClient({ email: process.env.EM_DEV_TEST_EMAIL.trim(), password: process.env.EM_DEV_TEST_PASSWORD });
     const b = await loginClient({
         email: process.env.EM_DEV_TEST_EMAIL_SECONDARY.trim(),
@@ -111,8 +115,13 @@ export async function withDisposableAccounts(info, run) {
         throw new Error('Disposable fixtures must start with two empty account namespaces');
     }
     const rpcProbe = await discardRequest(a.client, b.id);
-    if (rpcProbe.error?.code === 'PGRST202') observe(info, 'rpc-unavailable');
-    requireSafe(rpcProbe.error?.code === '42501', 'Discard RPC was not available with the expected ownership guard');
+    const observations = await Promise.all(accounts.map(account => initializationGeneration(account.client, account.id)));
+    if (rpcProbe.error?.code === 'PGRST202' || observations.some(result => result.error?.code === 'PGRST202')) {
+        observe(info, 'rpc-unavailable');
+    }
+    requireSafe(rpcProbe.error?.code === '42501' &&
+        observations.every(result => !result.error && typeof result.data === 'string'),
+    'Fenced initialization and discard RPCs are required before any fixture write');
     const marker = `em-live-${randomUUID()}`;
     const syntheticNotes = new Map();
     const syntheticStates = [];
@@ -121,39 +130,36 @@ export async function withDisposableAccounts(info, run) {
         return state;
     }
 
-    try {
-        await run({ a, b, marker, syntheticNotes, remember });
-    } finally {
+    async function finish(finishInfo) {
         const results = await Promise.allSettled(accounts.map(async account => {
             const row = await ownerRow(account);
             if (!row) return;
             const state = row.state;
-            // Marker must be from this run. Refuse cleanup if another user action added unexpected data.
-            const expectedWallets = Object.keys(state.wallets || {});
-            const onlyUITestData = syntheticNotes.size > 0 && expectedWallets.length === 1 &&
-                expectedWallets[0] === 'Cash' && Array.isArray(state.transactions) &&
-                state.transactions.every(tx => tx.type === 'expense' && tx.walletId === 'Cash' &&
-                    syntheticNotes.get(tx.note) === tx.amount) &&
+            const wallets = Object.keys(state.wallets || {});
+            const onlyUITestData = syntheticNotes.size > 0 && wallets.length === 1 && wallets[0] === 'Cash' &&
+                Array.isArray(state.transactions) && state.transactions.every(tx => tx.type === 'expense' &&
+                    tx.walletId === 'Cash' && syntheticNotes.get(tx.note) === tx.amount) &&
                 new Set(state.transactions.map(tx => tx.note)).size === state.transactions.length &&
                 state.wallets.Cash.balance === 100000 - state.transactions.reduce((sum, tx) => sum + tx.amount, 0) &&
                 Object.keys(state.closedMonths || {}).length === 0 &&
-                Object.keys(state.reportSnapshots || {}).length === 0 &&
-                !state.history?.length && !state.loanConfig?.duesPaid;
+                Object.keys(state.reportSnapshots || {}).length === 0 && !state.history?.length && !state.loanConfig?.duesPaid;
             const knownFixture = syntheticStates.some(item => isDeepStrictEqual(state, JSON.parse(item)));
             requireSafe(state?.userProfile?.displayName === marker && (knownFixture || onlyUITestData),
                 'Fixture cleanup refused to touch unrecognized records');
-            const draft = makeDraft(marker, Number(state.revision) + 1);
-            const updated = await updateRequest(account, row, draft);
-            requireSafe(!updated.error && updated.data?.length === 1 && updated.data[0].user_id === account.id,
-                'Fixture cleanup found a concurrent change');
-            await discardAs(account, 'deleted', info);
-            requireSafe(!await ownerRow(account), 'Fixture cleanup was not confirmed');
+            const result = await discardRequest(account.client, account.id);
+            requireSafe(!result.error && ['deleted', 'protected'].includes(result.data), 'Fixture cleanup was not confirmed');
+            if (result.data === 'protected') {
+                observe(finishInfo, 'protected-fixtures-retained');
+                requireSafe(isDeepStrictEqual(await ownerRow(account), row), 'Protected fixture changed during cleanup');
+            } else requireSafe(!await ownerRow(account), 'Fixture discard was not confirmed');
         }));
         if (results.some(result => result.status === 'rejected')) {
-            observe(info, 'fixture-cleanup-refused');
+            observe(finishInfo, 'fixture-cleanup-refused');
             throw new Error('An isolated development fixture requires owner cleanup');
         }
     }
+
+    return { a, b, marker, syntheticNotes, remember, finish };
 }
 
 export async function liveBrowserContext(browser, options = {}) {

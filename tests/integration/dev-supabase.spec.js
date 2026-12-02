@@ -5,8 +5,9 @@ import { navigateToView, openTransactionForm } from '../fixtures/app-helpers.js'
 import { LIVE_ORIGIN } from '../../scripts/live-integration-env.mjs';
 import { liveScenarios } from './scenarios.mjs';
 import {
-    createLiveClient, discardAs, discardRequest, insertOwn, insertRequest, liveBrowserContext, loginBrowser,
-    loginClient, makeCompleted, makeDraft, observe, ownerRow, readRequest, requireSafe, updateRequest, withDisposableAccounts
+    createLiveClient, discardAs, discardRequest, initializationGeneration, initializeRequest, insertOwn,
+    liveBrowserContext, loginBrowser, loginClient, makeCompleted, makeDraft, observe, ownerRow,
+    prepareDisposableAccounts, readRequest, requireSafe, updateRequest
 } from './live-fixtures.mjs';
 
 function denied(result, info, operation) {
@@ -21,14 +22,36 @@ async function unchanged(account, original) {
     requireSafe(isDeepStrictEqual(await ownerRow(account), original), 'Protected data changed');
 }
 
-test(liveScenarios.rls, async ({}, info) => withDisposableAccounts(info, async ({ a, b, marker, remember }) => {
-    const state = remember(makeCompleted(marker));
+// The same disposable accounts advance through the scenarios once. Established fixtures
+// are never rewritten into drafts for cleanup.
+test.describe.configure({ mode: 'serial' });
+let fixtures;
+
+test.beforeAll(async ({}, info) => {
+    fixtures = await prepareDisposableAccounts(info);
+});
+
+test.afterAll(async ({}, info) => {
+    if (fixtures) await fixtures.finish(info);
+});
+
+function scenario(title, run) {
+    test(title, async ({ browser }, info) => run(fixtures, info, browser));
+}
+
+scenario(liveScenarios.rls, async ({ a, b, marker, remember }, info) => {
+    const state = remember(makeDraft(marker));
     const anon = createLiveClient();
-    denied(await insertRequest(anon, a.id, state), info, 'anonymous-write');
+    denied(await anon.from('app_state').insert({ user_id: a.id, state }).select('user_id'), info, 'anonymous-write');
+    denied(await initializeRequest(anon, a.id, '0', state), info, 'anonymous-write');
+    await unchanged(a, null);
+    denied(await a.client.from('app_state').insert({ user_id: a.id, state }).select('user_id'), info, 'direct-insert');
     await unchanged(a, null);
     const originalA = await insertOwn(a, state);
     // Check insertion while B has no row so unique constraints cannot masquerade as RLS.
-    denied(await insertRequest(a.client, b.id, state), info, 'cross-insert');
+    denied(await a.client.from('app_state').insert({ user_id: b.id, state }).select('user_id'), info, 'cross-insert');
+    denied(await initializationGeneration(a.client, b.id), info, 'cross-read');
+    denied(await initializeRequest(a.client, b.id, '0', state), info, 'cross-insert');
     await unchanged(b, null);
     const originalB = await insertOwn(b, state);
 
@@ -51,9 +74,11 @@ test(liveScenarios.rls, async ({}, info) => withDisposableAccounts(info, async (
             .select('user_id'), info, 'direct-delete');
         await unchanged(owner, original);
     }
-}));
+    await discardAs(a, 'deleted', info);
+    await discardAs(b, 'deleted', info);
+});
 
-test(liveScenarios.discard, async ({ browser }, info) => withDisposableAccounts(info, async ({ a, b, marker, remember }) => {
+scenario(liveScenarios.discard, async ({ a, b, marker, remember }, info, browser) => {
     await discardAs(a, 'absent', info);
     const eligible = remember(makeDraft(marker));
     const originalA = await insertOwn(a, eligible);
@@ -67,14 +92,14 @@ test(liveScenarios.discard, async ({ browser }, info) => withDisposableAccounts(
 
     const history = { id: 'synthetic-tx', type: 'expense', walletId: 'Cash', amount: 1 };
     const protectedVariants = [
-        { preferences: { ...eligible.preferences, onboardingCompleted: true } },
+        { unknownHistory: [] },
+        { wallets: { Cash: 'malformed wallet' } },
         { transactions: [history] },
         { closedMonths: { '2026-01': { monthKey: '2026-01' } } },
         { transactions: [{ ...history, isLoanPayment: true, subType: 'loan_emi', principalReduction: 1 }] },
         { loanConfig: { duesPaid: 1 } },
-        { unknownHistory: [] },
-        { transactions: null },
-        { wallets: { Cash: 'malformed wallet' } }
+        { preferences: { ...eligible.preferences, onboardingCompleted: true } },
+        { transactions: null }
     ];
     for (const variant of protectedVariants) {
         const state = remember({ ...eligible, ...variant, revision: current.state.revision + 1 });
@@ -84,6 +109,12 @@ test(liveScenarios.discard, async ({ browser }, info) => withDisposableAccounts(
         await discardAs(b, 'protected', info);
         await unchanged(b, current);
     }
+
+    const rewrite = remember({ ...eligible, revision: current.state.revision + 1 });
+    const rewritten = await updateRequest(b, current, rewrite);
+    requireSafe(!rewritten.error && rewritten.data?.length === 1, 'Synthetic rewrite failed');
+    await discardAs(b, 'protected', info);
+    await unchanged(b, rewritten.data[0]);
 
     await discardAs(a, 'deleted', info);
     await discardAs(a, 'absent', info);
@@ -96,24 +127,32 @@ test(liveScenarios.discard, async ({ browser }, info) => withDisposableAccounts(
     } finally {
         await context.close();
     }
-}));
+});
 
-test(liveScenarios.existingRace, async ({}, info) => withDisposableAccounts(info, async ({ a, marker, remember }) => {
-    const draft = remember(makeDraft(marker));
-    const row = await insertOwn(a, draft);
-    const completed = remember({ ...makeCompleted(marker), revision: draft.revision + 1 });
-    const [launch, discard] = await Promise.all([updateRequest(a, row, completed), discardRequest(a.client, a.id)]);
-    if (discard.error?.code === 'PGRST202') observe(info, 'rpc-unavailable');
-    requireSafe(!launch.error && !discard.error, 'Race could not be measured');
+scenario(liveScenarios.missingRace, async ({ a, marker, remember }, info) => {
+    const committed = remember(makeCompleted(marker));
+    const stagedDevice = await loginClient(a.credentials);
+    const observed = await initializationGeneration(stagedDevice.client, stagedDevice.id);
+    requireSafe(!observed.error && typeof observed.data === 'string', 'The independent device could not observe absence');
+    await unchanged(stagedDevice, null);
+    await discardAs(a, 'absent', info);
+    const late = await initializeRequest(stagedDevice.client, stagedDevice.id, observed.data, committed);
     const after = await ownerRow(a);
-    requireSafe((discard.data === 'protected' && launch.data?.length === 1 && isDeepStrictEqual(after?.state, completed)) ||
-        (discard.data === 'deleted' && launch.data?.length === 0 && after === null), 'Discard and completion were not serialized');
+    if (after) observe(info, 'stale-initialization-accepted');
+    requireSafe(after === null && late.error?.code === 'PT409', 'A prepared initialization escaped the discard fence');
 
-    // Use a second blank account fixture for the lost response test if completion won.
-    const target = after ? await loginClient({
-        email: process.env.EM_DEV_TEST_EMAIL_SECONDARY.trim(), password: process.env.EM_DEV_TEST_PASSWORD_SECONDARY
-    }) : a;
-    await insertOwn(target, draft);
+    // Leave the account eligible for the existing-row completion race that follows.
+    const freshDraft = remember(makeDraft(marker));
+    const initialized = await insertOwn(stagedDevice, freshDraft);
+    requireSafe(isDeepStrictEqual(initialized.state, freshDraft), 'Fresh initialization was rejected');
+    await unchanged(a, initialized);
+});
+
+scenario(liveScenarios.existingRace, async ({ a, marker, remember }, info) => {
+    const target = a;
+    const draft = remember(makeDraft(marker));
+    const row = await ownerRow(a);
+    requireSafe(isDeepStrictEqual(row?.state, draft), 'The qualifying fresh draft was missing on the server');
     const lossyClient = await loginClient(target.credentials, async (input, options) => {
         const response = await fetch(input, options);
         const url = new URL(input instanceof Request ? input.url : input);
@@ -127,7 +166,20 @@ test(liveScenarios.existingRace, async ({}, info) => withDisposableAccounts(info
     requireSafe(Boolean(lost.error), 'The first discard acknowledgment was not lost');
     await discardAs(target, 'absent', info);
     await unchanged(target, null);
-}));
+
+    const launchDraft = await insertOwn(a, draft);
+    const completed = remember({ ...makeCompleted(marker), revision: draft.revision + 1 });
+    const [launch, discard] = await Promise.all([updateRequest(a, launchDraft, completed), discardRequest(a.client, a.id)]);
+    if (discard.error?.code === 'PGRST202') observe(info, 'rpc-unavailable');
+    requireSafe(!launch.error && !discard.error, 'Race could not be measured');
+    const after = await ownerRow(a);
+    requireSafe((discard.data === 'protected' && launch.data?.length === 1 && isDeepStrictEqual(after?.state, completed)) ||
+        (discard.data === 'deleted' && launch.data?.length === 0 && after === null), 'Discard and completion were not serialized');
+
+    const established = after ?? await insertOwn(a, completed);
+    denied(await a.client.from('app_state').delete().eq('user_id', a.id).select('user_id'), info, 'direct-delete');
+    await unchanged(a, established);
+});
 
 function noteSet(row, notes) {
     if (!row) return false;
@@ -160,8 +212,7 @@ async function readConfirmed(page, account, note, amount, balance) {
         'Rendered snapshot did not match the confirmed transaction or balance');
 }
 
-test(liveScenarios.sync, async ({ browser }, info) => withDisposableAccounts(info, async ({ a, marker, remember, syntheticNotes }) => {
-    await insertOwn(a, remember(makeCompleted(marker)));
+scenario(liveScenarios.sync, async ({ a, marker, syntheticNotes }, info, browser) => {
     const contexts = [];
     async function device(options) {
         const context = await liveBrowserContext(browser, options);
@@ -273,10 +324,9 @@ test(liveScenarios.sync, async ({ browser }, info) => withDisposableAccounts(inf
     } finally {
         await Promise.all(contexts.map(context => context.close()));
     }
-}));
+});
 
-test(liveScenarios.auth, async ({ browser }, info) => withDisposableAccounts(info, async ({ a, marker, remember }) => {
-    await insertOwn(a, remember(makeCompleted(marker)));
+scenario(liveScenarios.auth, async ({ a }, _info, browser) => {
     const context = await liveBrowserContext(browser);
     const independent = await liveBrowserContext(browser);
     try {
@@ -333,17 +383,4 @@ test(liveScenarios.auth, async ({ browser }, info) => withDisposableAccounts(inf
     } finally {
         await Promise.all([context.close(), independent.close()]);
     }
-}));
-
-test(liveScenarios.missingRace, async ({}, info) => withDisposableAccounts(info, async ({ a, marker, remember }) => {
-    const committed = remember(makeCompleted(marker));
-    const stagedDevice = await loginClient(a.credentials);
-    // This independent device has already read absence and prepared its initial insert.
-    await unchanged(stagedDevice, null);
-    await discardAs(a, 'absent', info);
-    const late = await insertRequest(stagedDevice.client, stagedDevice.id, committed);
-    const after = await ownerRow(a);
-    if (after) observe(info, 'stale-initialization-accepted');
-    requireSafe(after === null && (late.error?.code === '42501' || (!late.error && late.data?.length === 0)),
-        'A prepared initialization must be fenced by discard even when the row was absent');
-}));
+});

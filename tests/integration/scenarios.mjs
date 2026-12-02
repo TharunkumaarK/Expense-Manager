@@ -10,7 +10,7 @@ export const liveScenarios = Object.freeze({
 export const safeObservations = Object.freeze([
     'cross-read-filtered', 'cross-read-denied', 'cross-update-filtered', 'cross-update-denied',
     'cross-insert-filtered', 'cross-insert-denied', 'anonymous-read-filtered', 'anonymous-read-denied',
-    'anonymous-write-filtered', 'anonymous-write-denied', 'direct-delete-filtered', 'direct-delete-denied',
+    'anonymous-write-filtered', 'anonymous-write-denied', 'direct-delete-filtered', 'direct-delete-denied', 'direct-insert-filtered', 'direct-insert-denied',
     'authenticated-reads-confirmed', 'realtime-confirmed', 'polling-confirmed', 'foreground-confirmed', 'stale-initialization-accepted',
-    'rpc-unavailable', 'preflight-account-not-empty', 'fixture-cleanup-refused'
+    'rpc-unavailable', 'preflight-account-not-empty', 'fixture-cleanup-refused', 'protected-fixtures-retained'
 ]);
