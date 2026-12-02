@@ -175,6 +175,15 @@ test.describe('Authentication and Environment Isolation', () => {
         await page.goto(`/#access_token=${token}&expires_in=3600&refresh_token=r&token_type=bearer&type=recovery`);
         await expect(page.locator('#reset-password-screen')).toBeVisible();
         await expect(page.locator('#app-content')).toBeHidden();
+        await page.evaluate(async () => {
+            await window.supabaseClient.init();
+            window.dispatchEvent(new Event('focus'));
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await page.getByText('Request a new recovery link').click();
+        await expect(page.locator('#auth-screen')).toBeVisible();
+        await expect(page.locator('#auth-error')).toContainText('request a new recovery link');
+        expect(backend.requests.filter(request => request.pathname === '/rest/v1/app_state')).toHaveLength(0);
 
         // Simulated email confirmation URL fragment (type=signup) proceeds directly into onboarding (NOT password reset)
         await page.goto('about:blank');

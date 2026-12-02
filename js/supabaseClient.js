@@ -101,20 +101,71 @@ const supabaseClient = {
     _isAuthSubmitting: false,
     _uiUpdatePromise: null,
     _lastInitializedUserId: null,
+    _sessionGeneration: 0,
+    _syncWatchTimer: null,
+    _initPromise: null,
+    _signingOutUserId: null,
 
     _getApprovedRedirectUrl() {
         return window.location.origin + window.location.pathname;
     },
 
-    async init() {
+    init() {
+        this._initPromise ??= this._initialize();
+        return this._initPromise;
+    },
+
+    _setSession(session, recoveryMode = this.isRecoveryMode) {
+        const oldUserId = this.session?.user?.id;
+        const newUserId = session?.user?.id;
+        const transition = oldUserId !== newUserId || recoveryMode !== this.isRecoveryMode;
+        this.session = session;
+        this.isRecoveryMode = recoveryMode;
+        if (!transition) return;
+
+        this._sessionGeneration++;
+        this._lastInitializedUserId = null;
+        this._stopCloudWatch();
+        for (const id of ['app-content', 'bottom-nav', 'main-fab', 'onboarding-screen', 'sync-error-screen',
+            'reset-password-screen']) {
+            const screen = document.getElementById(id);
+            if (screen) screen.style.display = 'none';
+        }
+        if (typeof storage !== 'undefined') storage.onUserLogout();
+        if (typeof app !== 'undefined') {
+            app._hasInit = false;
+            app.clearViewsOnLogout?.();
+        }
+    },
+
+    _stopCloudWatch() {
+        clearInterval(this._syncWatchTimer);
+        this._syncWatchTimer = null;
+        const channel = this.realtimeChannel;
+        this.realtimeChannel = null;
+        // SDK calls from auth callbacks must run after the callback returns.
+        if (channel) setTimeout(() => this.client.removeChannel(channel), 0);
+    },
+
+    _watchCloud(userId, generation) {
+        if (this._syncWatchTimer !== null) return;
+        const refresh = () => {
+            if (generation === this._sessionGeneration && document.visibilityState === 'visible' &&
+                navigator.onLine) void storage.refreshFromCloud();
+        };
+        // Catch up while foregrounded even when Realtime is unavailable for this project.
+        this._syncWatchTimer = setInterval(refresh, 15000);
+        const channel = this.client.channel(`app-state:${userId}:${generation}`)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'app_state', filter: `user_id=eq.${userId}` }, refresh);
+        this.realtimeChannel = channel;
+        channel.subscribe(status => {
+            if (status === 'SUBSCRIBED') refresh();
+        });
+    },
+
+    async _initialize() {
         // 1. Check for URL callback error fragments first (expired confirmation or recovery link).
         const callbackError = this._checkForAuthCallbackErrors();
-        if (callbackError) {
-            this.isRecoveryMode = false;
-            await this.updateUI(false);
-            this.showError(callbackError);
-            return;
-        }
 
         // 2. Synchronously detect password recovery URLs (never confuse signup/email confirmation links).
         if (this._isRecoveryUrl()) {
@@ -126,67 +177,45 @@ const supabaseClient = {
         }
 
         // 3. Register onAuthStateChange BEFORE getSession() to avoid missed/out-of-order events.
-        this.client.auth.onAuthStateChange(async (event, session) => {
-            this.session = session;
-
-            if (event === 'PASSWORD_RECOVERY') {
-                this.isRecoveryMode = true;
-                this.showResetPasswordScreen();
-                return;
-            }
-
-            if (this.isRecoveryMode) {
-                this.showResetPasswordScreen();
-                return;
-            }
-
-            if (event === 'SIGNED_OUT') {
-                this.isRecoveryMode = false;
-                this._lastInitializedUserId = null;
-                if (typeof storage !== 'undefined') {
-                    storage.onUserLogout();
-                }
-                if (typeof app !== 'undefined') {
-                    app._hasInit = false;
-                    if (typeof app.clearViewsOnLogout === 'function') {
-                        app.clearViewsOnLogout();
-                    }
-                }
-                await this.updateUI(true);
-                return;
-            }
-
-            if (event === 'TOKEN_REFRESHED') {
-                return;
-            }
-
-            if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') {
-                if (!session) return;
-                // Wait for boot initialization or avoid duplicate re-sync for the exact same user
-                if (!this.isInitialized) return;
-                if (this._lastInitializedUserId === session.user?.id && typeof app !== 'undefined' && app._hasInit) {
-                    return;
-                }
-                await this.updateUI(true);
+        let authEventVersion = 0;
+        this.client.auth.onAuthStateChange((event, session) => {
+            if (session?.user?.id === this._signingOutUserId) return;
+            authEventVersion++;
+            const previousGeneration = this._sessionGeneration;
+            this._setSession(session, event !== 'SIGNED_OUT' && (event === 'PASSWORD_RECOVERY' || this.isRecoveryMode));
+            const generation = this._sessionGeneration;
+            if (!this.isInitialized) return;
+            if (generation !== previousGeneration ||
+                (!this.isRecoveryMode && ['SIGNED_IN', 'INITIAL_SESSION'].includes(event))) {
+                // Supabase awaits its subscribers. Start UI and cloud work after this callback returns.
+                setTimeout(() => {
+                    if (generation !== this._sessionGeneration) return;
+                    if (this.session && this._lastInitializedUserId === this.session.user.id) return;
+                    void this.updateUI(true);
+                }, 0);
             }
         });
+        const refreshVisible = () => {
+            if (document.visibilityState === 'visible' && navigator.onLine && !this.isRecoveryMode &&
+                typeof storage !== 'undefined' && storage.currentUserId === this.session?.user?.id) {
+                void storage.refreshFromCloud();
+            }
+        };
+        window.addEventListener('focus', refreshVisible);
+        document.addEventListener('visibilitychange', refreshVisible);
 
-        // 4. Retrieve or exchange existing session
+        const requestVersion = authEventVersion;
         try {
             const { data: { session } } = await this.client.auth.getSession();
-            this.session = session;
+            if (requestVersion === authEventVersion) this._setSession(session);
         } catch (err) {
             appDiagnostics.record('auth.getSession', err?.code || 'SESSION_READ_ERROR');
-            this.session = null;
+            if (requestVersion === authEventVersion) this._setSession(null);
         }
         this.isInitialized = true;
 
-        // 5. Update UI: show reset screen if in recovery mode, otherwise normal UI.
-        if (this.isRecoveryMode) {
-            this.showResetPasswordScreen();
-        } else {
-            await this.updateUI(false);
-        }
+        await this.updateUI(false);
+        if (callbackError && !this.session) this.showError(callbackError);
     },
 
     _isRecoveryUrl() {
@@ -455,8 +484,7 @@ const supabaseClient = {
                     return;
                 }
 
-                if (data?.session) {
-                    this.session = data.session;
+                if (data?.session && this.session?.user?.id === data.session.user.id) {
                     await this.updateUI(true);
                 }
             } else {
@@ -491,8 +519,7 @@ const supabaseClient = {
                 }
 
                 if (signUpData?.session) {
-                    this.session = signUpData.session;
-                    await this.updateUI(true);
+                    if (this.session?.user?.id === signUpData.session.user.id) await this.updateUI(true);
                 } else {
                     this.showConfirmationPending(email);
                 }
@@ -555,48 +582,41 @@ const supabaseClient = {
     },
 
     async handleLogout() {
+        if (this._signingOutUserId) return;
+        this._signingOutUserId = this.session?.user?.id ?? null;
+        this._setSession(null, false);
+        const logoutGeneration = this._sessionGeneration;
         try {
-            await this.client.auth.signOut();
+            const { error } = await this.client.auth.signOut();
+            if (error) throw error;
         } catch (e) {
             appDiagnostics.record('auth.signOut', e?.code || 'SIGNOUT_ERROR');
             console.error('[Auth] Sign out error:');
+        } finally {
+            this._signingOutUserId = null;
         }
-        this.session = null;
-        this._lastInitializedUserId = null;
-
-        // Clean up storage and reset to clean state
-        if (typeof storage !== 'undefined') {
-            storage.onUserLogout();
-        }
-
-        // Clean up app state and DOM
-        if (typeof app !== 'undefined') {
-            app._hasInit = false;
-            if (typeof app.clearViewsOnLogout === 'function') {
-                app.clearViewsOnLogout();
-            }
-        }
+        if (logoutGeneration !== this._sessionGeneration) return;
 
         this.setAuthMode('signin');
         await this.updateUI(false);
     },
 
-    async updateUI(isAuthChange = false) {
-        if (this._uiUpdatePromise) {
-            await this._uiUpdatePromise;
-        }
-        const run = this._performUpdateUI(isAuthChange);
-        this._uiUpdatePromise = run;
-        try {
-            return await run;
-        } finally {
-            if (this._uiUpdatePromise === run) {
-                this._uiUpdatePromise = null;
-            }
-        }
+    updateUI(isAuthChange = false) {
+        const generation = this._sessionGeneration;
+        if (this._uiUpdatePromise?.generation === generation) return this._uiUpdatePromise.task;
+        const task = Promise.resolve().then(() => {
+            if (generation === this._sessionGeneration) return this._performUpdateUI(isAuthChange, generation);
+        });
+        const operation = { generation, task };
+        this._uiUpdatePromise = operation;
+        const release = () => {
+            if (this._uiUpdatePromise === operation) this._uiUpdatePromise = null;
+        };
+        task.then(release, release);
+        return task;
     },
 
-    async _performUpdateUI(isAuthChange = false) {
+    async _performUpdateUI(isAuthChange, generation) {
         const authScreen = document.getElementById('auth-screen');
         const appContent = document.getElementById('app-content');
         const bottomNav = document.getElementById('bottom-nav');
@@ -613,7 +633,7 @@ const supabaseClient = {
             if (mainFab) mainFab.style.display = 'none';
             if (syncErrorScreen) syncErrorScreen.style.display = 'none';
             if (onboardingScreen) onboardingScreen.style.display = 'none';
-            if (resetScreen) resetScreen.style.display = 'flex';
+            if (resetScreen && resetScreen.style.display !== 'flex') this.showResetPasswordScreen();
             return;
         }
 
@@ -631,15 +651,10 @@ const supabaseClient = {
             // Sync from Supabase — if remote is newer, fully re-initialize the app
             if (typeof storage !== 'undefined') {
                 const userId = this.session.user.id;
-                const userSwitched = this._lastInitializedUserId && this._lastInitializedUserId !== userId;
-                if (userSwitched && typeof app !== 'undefined') {
-                    app._hasInit = false;
-                    app.clearViewsOnLogout?.();
-                }
-
-                storage.onUserLogin(userId);
+                if (isAuthChange && this._lastInitializedUserId === userId && storage.initialSyncDone) return;
                 const stateChanged = await storage.syncFromSupabase();
-                if (this.session?.user?.id !== userId || storage.currentUserId !== userId) return;
+                if (generation !== this._sessionGeneration || this.session?.user?.id !== userId ||
+                    storage.currentUserId !== userId) return;
                 const accountStatus = storage.getAccountStatus();
 
                 // 1. If initial sync failed (network error, HTTP 503, offline), block dashboard safely
@@ -667,6 +682,7 @@ const supabaseClient = {
                 const requiresOnboarding = storage.isNewUser() || accountStatus === 'ONBOARDING_INCOMPLETE';
                 if (requiresOnboarding && typeof onboardingController !== 'undefined') {
                     this._lastInitializedUserId = userId;
+                    this._watchCloud(userId, generation);
                     if (appContent) appContent.style.display = 'none';
                     if (bottomNav) bottomNav.style.display = 'none';
                     if (mainFab) mainFab.style.display = 'none';
@@ -682,6 +698,7 @@ const supabaseClient = {
                 if (mainFab) mainFab.style.display = 'flex';
 
                 this._lastInitializedUserId = userId;
+                this._watchCloud(userId, generation);
                 if (typeof app !== 'undefined') {
                     if (!app._hasInit) {
                         app._hasInit = true;
@@ -789,6 +806,13 @@ const supabaseClient = {
         // Enable the form (in case it was disabled from a previous success)
         const resetForm = document.getElementById('reset-password-form');
         if (resetForm) resetForm.style.display = 'block';
+        const resetButton = document.getElementById('reset-btn');
+        if (resetButton) {
+            resetButton.disabled = false;
+            resetButton.innerText = 'Update Password';
+        }
+        const resendLink = document.querySelector('#reset-password-screen .resend-link');
+        if (resendLink) resendLink.style.display = '';
 
         resetScreen.style.display = 'flex';
     },
@@ -799,7 +823,7 @@ const supabaseClient = {
     hideResetPasswordScreen() {
         const resetScreen = document.getElementById('reset-password-screen');
         if (resetScreen) resetScreen.style.display = 'none';
-        this.isRecoveryMode = false;
+        this._setSession(this.session, false);
     },
 
     /**
@@ -853,6 +877,7 @@ const supabaseClient = {
      * Validates the inputs and calls Supabase updateUser().
      */
     async handleResetPassword() {
+        const generation = this._sessionGeneration;
         this._clearResetMessages();
 
         const newPassword = document.getElementById('reset-new-password').value;
@@ -870,9 +895,10 @@ const supabaseClient = {
         btn.disabled = true;
 
         try {
-            const { data, error } = await this.client.auth.updateUser({
+            const { error } = await this.client.auth.updateUser({
                 password: newPassword
             });
+            if (generation !== this._sessionGeneration) return;
 
             if (error) {
                 this._showResetError(error.message);
@@ -894,6 +920,7 @@ const supabaseClient = {
 
             // Wait briefly so the user sees the success message, then proceed to dashboard
             setTimeout(() => {
+                if (generation !== this._sessionGeneration) return;
                 this.hideResetPasswordScreen();
                 // Clean up URL hash
                 history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -901,6 +928,7 @@ const supabaseClient = {
             }, 2000);
 
         } catch (err) {
+            if (generation !== this._sessionGeneration) return;
             this._showResetError('An unexpected error occurred. Please try again.');
             console.error('[ResetPassword] Error:');
             btn.innerText = 'Update Password';
@@ -913,13 +941,9 @@ const supabaseClient = {
      * Transitions back to the auth screen so the user can enter their email
      * and trigger a new recovery email.
      */
-    handleRequestNewLink() {
-        // Exit recovery mode and go back to the login screen
-        this.hideResetPasswordScreen();
-        // Sign out the recovery session so the auth screen appears
-        this.client.auth.signOut();
-        this.session = null;
-        this.updateUI(false);
+    async handleRequestNewLink() {
+        await this.handleLogout();
+        if (this.session || this.isRecoveryMode) return;
 
         // Pre-populate a helpful message
         this.showError('Enter your email address and click "Forgot?" to request a new recovery link.', false);

@@ -85,6 +85,14 @@ test.describe('Cross-Device Synchronization (Independent Browser Contexts)', () 
             await expect(pageB.locator('#recent-transactions-list')).toContainText('PC Second Entry');
             await expect(pageB.locator('#conflict-resolution-modal')).toBeHidden();
 
+            await navigateToView(pageB, 'settings-view');
+            await pageB.locator('#settings-view button:has-text("Sign Out")').first().click();
+            await expect(pageB.locator('#auth-screen')).toBeVisible();
+            await expect.poll(() => pageB.evaluate(() => ({
+                channels: window.supabaseClient.client.getChannels().length,
+                hasTimer: window.supabaseClient._syncWatchTimer !== null
+            }))).toEqual({ channels: 0, hasTimer: false });
+
             expect(guardA.pageErrors).toEqual([]);
             expect(guardB.pageErrors).toEqual([]);
         } finally {
