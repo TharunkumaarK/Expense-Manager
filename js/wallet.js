@@ -1212,6 +1212,50 @@ class WalletManager {
         return totals;
     }
 
+    getRemittanceLegs(tx, wallets = storage.state.wallets) {
+        if (tx.type !== 'remittance') return [];
+        return [[tx.sourceId, tx.sourceCurrency, tx.sourceAmount, 'outgoingRemittance'],
+            [tx.destId, tx.destCurrency, tx.destAmount, 'incomingRemittance']].map(([id, recordedCurrency, amount, kind]) => {
+            const wallet = wallets?.[id];
+            const currency = recordedCurrency || wallet?.currency;
+            if (!currency) return null;
+            const symbol = CountryConfig.getCurrency(currency);
+            const country = CountryConfig.getAll().find(entry => entry.currency === symbol);
+            const region = country?.code || wallet?.region;
+            return region && Number.isFinite(Number(amount)) && Number(amount) > 0
+                ? { region, currency: symbol, amount: Number(amount), kind } : null;
+        }).filter(Boolean);
+    }
+
+    getRegionalCashFlow(region, transactions, currency = CountryConfig.get(region)?.currency, wallets = storage.state.wallets) {
+        const totals = { ordinaryIncome: 0, ordinaryExpense: 0, incomingRemittance: 0, outgoingRemittance: 0 };
+        const fractionDigits = CountryConfig.getAll().find(entry => entry.currency === currency)?.fractionDigits;
+        const scale = fractionDigits === undefined ? null : 10 ** fractionDigits;
+        const add = (kind, amount) => {
+            const value = Number(amount);
+            if (Number.isFinite(value)) totals[kind] += scale ? Math.round(value * scale) : value;
+        };
+        for (const tx of transactions) {
+            if (tx.type === 'remittance') {
+                for (const leg of this.getRemittanceLegs(tx, wallets)) {
+                    if (leg.region === region && leg.currency === currency) add(leg.kind, leg.amount);
+                }
+            } else if (tx.type === 'income' || tx.type === 'expense') {
+                const wallet = wallets?.[tx.walletId];
+                const txCurrency = tx.currency || wallet?.currency || CountryConfig.get(tx.region)?.currency || '';
+                if ((tx.region || wallet?.region) === region &&
+                    (txCurrency ? CountryConfig.getCurrency(txCurrency) : '') === currency) {
+                    add(tx.type === 'income' ? 'ordinaryIncome' : 'ordinaryExpense', tx.amount);
+                }
+            }
+        }
+        const totalInflow = totals.ordinaryIncome + totals.incomingRemittance;
+        const totalOutflow = totals.ordinaryExpense + totals.outgoingRemittance;
+        return Object.fromEntries(Object.entries({
+            ...totals, totalInflow, totalOutflow, netCashFlow: totalInflow - totalOutflow
+        }).map(([key, value]) => [key, scale ? value / scale : value]));
+    }
+
     // Total spent in a region for a specific set of transactions (defaults to active month expenses)
     getTotalSpent(region, transactions = null) {
         const txs = transactions || this.getTransactions({

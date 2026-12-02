@@ -3624,7 +3624,7 @@ class App {
         }
 
         const carryover = options.carryover !== undefined ? Number(options.carryover) : storage.getCarryover(region);
-        const totalAvailable = baseBudget + carryover;
+        const totalAvailable = storage.sumBudgetAmounts(region, baseBudget, carryover);
 
         // Total spent in region for active month
         let totalSpent;
@@ -3634,7 +3634,7 @@ class App {
             totalSpent = walletManager.getTotalSpent(region, this.getActiveTransactions());
         }
 
-        const remaining = totalAvailable - totalSpent;
+        const remaining = storage.sumBudgetAmounts(region, totalAvailable, -totalSpent);
         const isOver = remaining < 0;
         const pct = totalAvailable > 0 ? Math.min((totalSpent / totalAvailable) * 100, 100) : 0;
         const utilizationPct = totalAvailable > 0 ? Math.round((totalSpent / totalAvailable) * 100) : 0;
@@ -4070,21 +4070,8 @@ class App {
         const region = this.monthlySummaryRegion;
         const countryObj = (typeof CountryConfig !== 'undefined' && CountryConfig.get(region)) || { name: region, currency: region === 'JP' ? '¥' : region === 'DE' ? '€' : '₹' };
         const currency = countryObj.currency;
-        const countryName = countryObj.name;
+        const { totalInflow, totalOutflow, netCashFlow: net } = walletManager.getRegionalCashFlow(region, this.getActiveTransactions());
 
-        const activeTxs = this.getActiveTransactions();
-        let income = 0;
-        let expenses = 0;
-
-        activeTxs.forEach(tx => {
-            const amt = Number(tx.amount) || 0;
-            if (tx.region === region) {
-                if (tx.type === 'income') income += amt;
-                else if (tx.type === 'expense') expenses += amt;
-            }
-        });
-
-        const net = income - expenses;
         const netSavingsClass = net >= 0 ? 'stat-positive' : 'stat-negative';
         const netSavingsSign = net > 0 ? '+' : '';
 
@@ -4115,15 +4102,15 @@ class App {
             ${selectorHtml}
             <div class="monthly-stat-card">
                 <div class="monthly-stat-header">
-                    <span class="monthly-stat-label">Monthly Income</span>
+                    <span class="monthly-stat-label">Total Inflows</span>
                     <span class="monthly-stat-icon">
                         <i data-lucide="trending-up"></i>
                     </span>
                 </div>
                 <div class="monthly-stat-value privacy-blur financial-amount" style="color: var(--emerald);">
-                    ${this.formatMoney(income, currency, { prefix: '+' })}
+                    ${this.formatMoney(totalInflow, currency)}
                 </div>
-                <div class="monthly-stat-sub">Total earned</div>
+                <div class="monthly-stat-sub">Income and incoming remittances</div>
             </div>
 
             <div class="monthly-stat-card">
@@ -4134,14 +4121,14 @@ class App {
                     </span>
                 </div>
                 <div class="monthly-stat-value privacy-blur financial-amount" style="color: var(--rose);">
-                    ${this.formatMoney(expenses, currency, { prefix: '-' })}
+                    ${this.formatMoney(totalOutflow, currency)}
                 </div>
-                <div class="monthly-stat-sub">Total spent</div>
+                <div class="monthly-stat-sub">Expenses and outgoing remittances</div>
             </div>
 
             <div class="monthly-stat-card">
                 <div class="monthly-stat-header">
-                    <span class="monthly-stat-label">Net Savings</span>
+                    <span class="monthly-stat-label">Net Cash Flow</span>
                     <span class="monthly-stat-icon">
                         <i data-lucide="${net >= 0 ? 'sparkles' : 'alert-circle'}"></i>
                     </span>
@@ -7074,7 +7061,7 @@ class App {
             if (destWrap) {
                 destWrap.style.display = 'flex';
                 const { dstCur } = this.getRemittanceCurrencies(tx);
-                const dstFormatted = this.formatMoney(Number(tx.destAmount || 0), dstCur, { ignorePrivacy });
+                const dstFormatted = this.formatMoney(Number(tx.destAmount || 0), dstCur);
                 if (destVal) destVal.innerText = `${this.getWalletName(tx.destId)} (${dstFormatted})`;
             }
             if (rateWrap) {
@@ -7450,12 +7437,9 @@ class App {
         const { periodRange, transactions: jpTxs } = this.getAnalyticsSelection('JP', now);
         const { startDate, endDate } = periodRange;
 
-        // 1. Calculations: Income, Expenses, Savings
-        const incomeTxs = jpTxs.filter(t => t.type === 'income');
         const expenseTxs = jpTxs.filter(t => t.type === 'expense');
-
-        const totalIncome = incomeTxs.reduce((s, t) => s + Number(t.amount || 0), 0);
-        const totalExpenses = expenseTxs.reduce((s, t) => s + Number(t.amount || 0), 0);
+        const { ordinaryIncome: totalIncome, ordinaryExpense: totalExpenses, netCashFlow } =
+            walletManager.getRegionalCashFlow('JP', walletManager.getTransactions({ startDate, endDate }));
 
         // Analytical spending (excluding configured lifestyle categories)
         const budgeting = storage.isBudgetEnabled('JP');
@@ -7499,8 +7483,8 @@ class App {
 
         const kpiSavings = document.getElementById('jp-kpi-savings');
         if (kpiSavings) {
-            kpiSavings.innerText = this.formatMoney(Math.abs(netSavings), '¥', { prefix: netSavings >= 0 ? '+' : '-' });
-            kpiSavings.className = `kpi-value privacy-blur${this.isPrivacyHidden ? '' : (netSavings >= 0 ? ' text-emerald' : ' text-rose')}`;
+            kpiSavings.innerText = this.formatMoney(Math.abs(netCashFlow), '¥', { prefix: netCashFlow >= 0 ? '+' : '-' });
+            kpiSavings.className = `kpi-value privacy-blur${this.isPrivacyHidden ? '' : (netCashFlow >= 0 ? ' text-emerald' : ' text-rose')}`;
         }
 
         const kpiSavingsRate = document.getElementById('jp-kpi-savings-rate');
@@ -8244,29 +8228,19 @@ class App {
             }).join('');
         }
 
-        // 3. Filter transactions strictly by transaction date (Section 5 rule)
-        const reportTxs = allTxs.filter(tx => tx.region === this.reportRegion && this.isTransactionInMonth(tx, this.reportMonthKey));
-
-        // 4. Calculate Financial Aggregates
-        let totalIncome = 0;
-        let totalExpense = 0;
+        const periodTxs = allTxs.filter(tx => this.isTransactionInMonth(tx, this.reportMonthKey));
+        const reportTxs = periodTxs.filter(tx => tx.region === this.reportRegion &&
+            CountryConfig.getCurrency(tx.currency || storage.state.wallets?.[tx.walletId]?.currency || currency) === currency);
+        const { ordinaryIncome: totalIncome, ordinaryExpense: totalExpense, netCashFlow } =
+            walletManager.getRegionalCashFlow(this.reportRegion, periodTxs);
         const categorySpendMap = {};
         const categoryTxCountMap = {};
-
-        reportTxs.forEach(tx => {
-            const amt = Number(tx.amount || 0);
-            if (tx.type === 'income') {
-                totalIncome += amt;
-            } else if (tx.type === 'expense') {
-                totalExpense += amt;
-                const cId = tx.categoryId || 'misc';
-                categorySpendMap[cId] = (categorySpendMap[cId] || 0) + amt;
-                categoryTxCountMap[cId] = (categoryTxCountMap[cId] || 0) + 1;
-            }
-        });
-
-        const netSavings = totalIncome - totalExpense;
-        const savingsRate = totalIncome > 0 ? Math.max(0, ((netSavings / totalIncome) * 100)).toFixed(1) : '0.0';
+        for (const tx of reportTxs) {
+            if (tx.type !== 'expense') continue;
+            const cId = tx.categoryId || 'misc';
+            categorySpendMap[cId] = (categorySpendMap[cId] || 0) + Number(tx.amount || 0);
+            categoryTxCountMap[cId] = (categoryTxCountMap[cId] || 0) + 1;
+        }
 
         // 5. Historical Budget Handling (Honoring Section 5: inspect data model without assumptions)
         const isClosed = storage.state.closedMonths && storage.state.closedMonths[this.reportMonthKey];
@@ -8274,23 +8248,34 @@ class App {
         const budgeting = storage.isBudgetEnabled(this.reportRegion);
 
         let periodTotalBudget = 0;
+        let periodCarryover = 0;
         let periodCatBudgets = {};
         let historicalBudgetNote = '';
 
         if (closedMeta) {
-            // Historical closed period
-            periodTotalBudget = this.reportRegion === 'JP' ? (closedMeta.jpTotalBudget || 0) : this.reportRegion === 'DE' ? (closedMeta.deTotalBudget || 0) : (closedMeta.inTotalBudget || 0);
+            const code = this.reportRegion;
+            const recorded = closedMeta[`${code}TotalBudget`] ?? closedMeta[`${code.toLowerCase()}TotalBudget`];
+            const prior = closedMeta[`${code}CarryoverPrior`];
+            if (closedMeta[`${code}BudgetEnabled`] === false) {
+                historicalBudgetNote = 'Budgeting was disabled for this period.';
+            } else if (recorded == null || prior === null || closedMeta[`${code}Provenance`] === 'unknown') {
+                historicalBudgetNote = 'Historical budget or rollover settings are unavailable for this period.';
+            } else {
+                periodTotalBudget = recorded;
+                periodCarryover = prior ?? 0;
+            }
             if (closedMeta.categoriesSnapshot && closedMeta.categoriesSnapshot[this.reportRegion]) {
                 closedMeta.categoriesSnapshot[this.reportRegion].forEach(c => {
                     periodCatBudgets[c.id] = c.budget || 0;
                 });
-            } else {
-                historicalBudgetNote = `Historical category-level budgets were not preserved for closed month ${this.reportMonthKey} in the legacy schema; recorded overall budget limit: ${this.formatMoney(periodTotalBudget, currency)}. Category totals are computed from the continuous ledger.`;
+            } else if (!historicalBudgetNote) {
+                historicalBudgetNote = 'Historical category limits are unavailable. Category spending is calculated from the ledger.';
             }
         } else if (this.reportMonthKey === storage.state.currentMonthKey) {
             // Current active month
             if (budgeting) {
                 periodTotalBudget = storage.getTotalBudget(this.reportRegion);
+                periodCarryover = storage.getCarryover(this.reportRegion);
                 (storage.state.categories?.[this.reportRegion] || []).forEach(c => {
                     periodCatBudgets[c.id] = c.budget || 0;
                 });
@@ -8391,30 +8376,30 @@ class App {
 
                     <div class="card analytics-kpi-card reports-kpi-card">
                         <div class="kpi-header">
-                            <span class="kpi-title reports-kpi-label">Net Savings</span>
+                            <span class="kpi-title reports-kpi-label">Net Cash Flow</span>
                             <div class="kpi-icon-wrap savings"><i data-lucide="piggy-bank"></i></div>
                         </div>
                         <div class="kpi-value-row">
-                            <span data-figure="kpi" class="kpi-value reports-kpi-val ${netSavings >= 0 ? 'text-emerald positive' : 'text-rose negative'} privacy-blur">${this.formatMoney(netSavings, currency)}</span>
+                            <span data-figure="kpi" class="kpi-value reports-kpi-val ${netCashFlow >= 0 ? 'text-emerald positive' : 'text-rose negative'} privacy-blur">${this.formatMoney(netCashFlow, currency)}</span>
                         </div>
                         <div class="kpi-meta">
-                            <span class="text-faint">${netSavings >= 0 ? 'Surplus retained' : 'Deficit spent'}</span>
+                            <span class="text-faint">Includes international remittances</span>
                         </div>
                     </div>
                 </div>
 
-                ${periodTotalBudget > 0 ? this.getBudgetOverviewCardHtml({
+                ${periodTotalBudget + periodCarryover > 0 ? this.getBudgetOverviewCardHtml({
                 region: this.reportRegion,
                 currency: currency,
                 monthKey: this.reportMonthKey,
                 allocatedBudget: periodTotalBudget,
-                carryover: closedMeta ? (closedMeta[`${this.reportRegion}CarryoverPrior`] || 0) : 0,
+                carryover: periodCarryover,
                 totalSpent: totalExpense,
                 sumCatBudgets: Object.values(periodCatBudgets).reduce((s, b) => s + (Number(b) || 0), 0),
                 title: 'Overall budget',
                 showEditButton: false,
                 isInteractive: false,
-                enabled: isClosed ? (periodTotalBudget > 0) : undefined,
+                enabled: isClosed ? true : undefined,
                 cardClass: 'reports-budget-perf-card'
             }) : ''}
 
@@ -8771,38 +8756,28 @@ class App {
         const selCategory = catSelect ? catSelect.value : 'ALL';
 
         const allTxs = storage.state.transactions || [];
+        const reportRegion = selRegion === 'ALL' && selWallet !== 'ALL'
+            ? storage.state.wallets?.[selWallet]?.region || 'ALL' : selRegion;
         const customTxs = allTxs.filter(tx => {
             if (!Number.isFinite(getTransactionUtcDay(tx.date)) || tx.date < start || tx.date > end) return false;
-            if (selRegion !== 'ALL' && tx.region !== selRegion) return false;
-            if (selWallet !== 'ALL' && tx.walletId !== selWallet) return false;
-            if (selCategory !== 'ALL' && tx.categoryId !== selCategory) return false;
-            return true;
+            if (reportRegion !== 'ALL' && tx.region !== reportRegion &&
+                !walletManager.getRemittanceLegs(tx).some(leg => leg.region === reportRegion)) return false;
+            if (selWallet !== 'ALL' && ![tx.walletId, tx.sourceId, tx.destId].includes(selWallet)) return false;
+            return selCategory === 'ALL' || tx.categoryId === selCategory;
         }).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
-        // Separate totals by region (JP, IN, DE)
-        let jpIncome = 0, jpExpense = 0;
-        let inIncome = 0, inExpense = 0;
-        let deIncome = 0, deExpense = 0;
+        const flows = Object.fromEntries(storage.getActiveCountries().map(code =>
+            [code, walletManager.getRegionalCashFlow(code, customTxs)]));
         const catMap = {};
-
         customTxs.forEach(tx => {
             const amt = Number(tx.amount || 0);
-            const reg = tx.region || (storage.state.categories?.JP?.some(c => c.id === tx.categoryId) ? 'JP' : storage.state.categories?.DE?.some(c => c.id === tx.categoryId) ? 'DE' : 'IN');
-            if (reg === 'JP') {
-                if (tx.type === 'income') jpIncome += amt;
-                else if (tx.type === 'expense') jpExpense += amt;
-            } else if (reg === 'DE') {
-                if (tx.type === 'income') deIncome += amt;
-                else if (tx.type === 'expense') deExpense += amt;
-            } else {
-                if (tx.type === 'income') inIncome += amt;
-                else if (tx.type === 'expense') inExpense += amt;
-            }
-
-            if (tx.type === 'expense') {
+            const reg = tx.region;
+            if (tx.type === 'expense' && flows[reg] &&
+                (!tx.currency || CountryConfig.getCurrency(tx.currency) === CountryConfig.get(reg)?.currency)) {
                 const cId = tx.categoryId || 'misc';
-                if (!catMap[cId]) {
-                    catMap[cId] = {
+                const key = `${reg}:${cId}`;
+                if (!catMap[key]) {
+                    catMap[key] = {
                         name: this.getCategoryName(cId, reg),
                         icon: (storage.state.categories?.[reg]?.find(c => c.id === cId) || {}).icon || 'tag',
                         region: reg,
@@ -8810,40 +8785,21 @@ class App {
                         count: 0
                     };
                 }
-                catMap[cId].amount += amt;
-                catMap[cId].count++;
+                catMap[key].amount += amt;
+                catMap[key].count++;
             }
         });
 
-        const sortedCats = Object.values(catMap).sort((a, b) => b.amount - a.amount);
-
+        const sortedCats = Object.values(catMap).sort((a, b) => a.region.localeCompare(b.region) || b.amount - a.amount);
         this.lastCustomReportData = {
             accountId: storage.currentUserId,
             sessionId: supabaseClient.session?.user?.id,
-            startDate: start,
-            endDate: end,
-            region: selRegion,
-            wallet: selWallet,
-            category: selCategory,
-            transactions: customTxs,
-            jpIncome,
-            jpExpense,
-            jpNet: jpIncome - jpExpense,
-            inIncome,
-            inExpense,
-            inNet: inIncome - inExpense,
-            deIncome,
-            deExpense,
-            deNet: deIncome - deExpense,
-            categories: sortedCats
+            startDate: start, endDate: end, region: reportRegion, wallet: selWallet, category: selCategory,
+            transactions: customTxs
         };
 
-        const hasJp = (selRegion === 'ALL' || selRegion === 'JP');
-        const hasIn = (selRegion === 'ALL' || selRegion === 'IN');
-        const hasDe = (selRegion === 'DE') || (selRegion === 'ALL' && (deIncome > 0 || deExpense > 0 || customTxs.some(t => t.region === 'DE')));
-
         const fmtMoney = (val, cur) => this.formatMoney(val, cur, { ignorePrivacy: true });
-        const renderCustomRegionKpi = (code, inc, exp) => {
+        const renderCustomRegionKpi = (code, { totalInflow, totalOutflow, netCashFlow }) => {
             const cfg = typeof CountryConfig !== 'undefined' ? CountryConfig.get(code) : null;
             const cur = (cfg && cfg.currency) || (code === 'JP' ? '¥' : code === 'DE' ? '€' : '₹');
             const name = (cfg && cfg.name) || (code === 'JP' ? 'Japan' : code === 'DE' ? 'Germany' : 'India');
@@ -8856,26 +8812,24 @@ class App {
                     </div>
                     <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
                         <div>
-                            <span class="text-xs text-muted">Income</span>
-                            <div class="font-bold text-success font-numeric" style="font-size: 1.05rem;">${fmtMoney(inc, cur)}</div>
+                            <span class="text-xs text-muted">Total Inflows</span>
+                            <div class="font-bold text-success font-numeric" style="font-size: 1.05rem;">${fmtMoney(totalInflow, cur)}</div>
                         </div>
                         <div>
-                            <span class="text-xs text-muted">Expenses</span>
-                            <div class="font-bold text-danger font-numeric" style="font-size: 1.05rem;">${fmtMoney(exp, cur)}</div>
+                            <span class="text-xs text-muted">Total Outflows</span>
+                            <div class="font-bold text-danger font-numeric" style="font-size: 1.05rem;">${fmtMoney(totalOutflow, cur)}</div>
                         </div>
                         <div>
-                            <span class="text-xs text-muted">Net Surplus</span>
-                            <div class="font-bold ${inc - exp >= 0 ? 'text-success' : 'text-danger'} font-numeric" style="font-size: 1.05rem;">${fmtMoney(inc - exp, cur)}</div>
+                            <span class="text-xs text-muted">Net Cash Flow</span>
+                            <div class="font-bold ${netCashFlow >= 0 ? 'text-success' : 'text-danger'} font-numeric" style="font-size: 1.05rem;">${fmtMoney(netCashFlow, cur)}</div>
                         </div>
                     </div>
                 </div>
             `;
         };
 
-        let kpiHtml = '';
-        if (hasJp) kpiHtml += renderCustomRegionKpi('JP', jpIncome, jpExpense);
-        if (hasIn) kpiHtml += renderCustomRegionKpi('IN', inIncome, inExpense);
-        if (hasDe) kpiHtml += renderCustomRegionKpi('DE', deIncome, deExpense);
+        const kpiHtml = Object.entries(flows).filter(([code]) => reportRegion === 'ALL' || reportRegion === code)
+            .map(([code, flow]) => renderCustomRegionKpi(code, flow)).join('');
 
         let catBreakdownHtml = '';
         if (sortedCats.length > 0) {
@@ -8886,7 +8840,7 @@ class App {
                         ${sortedCats.slice(0, 8).map(c => {
                 const cur = (typeof CountryConfig !== 'undefined' && CountryConfig.get(c.region)?.currency)
                     || (c.region === 'JP' ? '¥' : c.region === 'DE' ? '€' : '₹');
-                const regTotalExp = c.region === 'JP' ? jpExpense : c.region === 'DE' ? deExpense : inExpense;
+                const regTotalExp = flows[c.region].ordinaryExpense;
                 const share = regTotalExp > 0 ? Math.round((c.amount / regTotalExp) * 100) : 0;
                 return `
                                 <div style="display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; background: rgba(255, 255, 255, 0.02); border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.04); font-size: 0.82rem;">
@@ -9006,12 +8960,10 @@ class App {
         const modal = document.getElementById('budget-recovery-modal');
         if (!modal) return;
         this._captureModalOpener('budget-recovery-modal');
-        if (!this.budgetRecoveryState.preview) {
-            this.budgetRecoveryState.preview = storage.getBudgetRecoveryPreview(
-                this.budgetRecoveryState.option,
-                this.budgetRecoveryState.customAdjustments
-            );
-        }
+        this.budgetRecoveryState.preview = storage.getBudgetRecoveryPreview(
+            this.budgetRecoveryState.option,
+            this.budgetRecoveryState.customAdjustments
+        );
         this.renderBudgetRecoveryModal();
         modal.classList.add('active');
         this._syncBodyScrollLock();
@@ -9041,24 +8993,19 @@ class App {
     }
 
     onRecoveryAdjustmentChange(monthKey, countryCode, field, value) {
-        if (!this.budgetRecoveryState.customAdjustments[monthKey]) {
-            this.budgetRecoveryState.customAdjustments[monthKey] = {};
+        const adjustments = this.budgetRecoveryState.customAdjustments;
+        const input = { ...adjustments[monthKey]?.[countryCode] };
+        if (value === '') delete input[field];
+        else input[field] = field === 'rolloverEnabled' ? value === 'true' : value;
+        const validation = storage.validateRecoveryAdjustments({ [monthKey]: { [countryCode]: input } }, storage.detectUnfinalizedMonths());
+        if (!validation.valid) {
+            this.showToast(validation.error, 'error');
+            this.renderBudgetRecoveryModal();
+            return;
         }
-        if (!this.budgetRecoveryState.customAdjustments[monthKey][countryCode]) {
-            this.budgetRecoveryState.customAdjustments[monthKey][countryCode] = {};
-        }
-        if (field === 'baseBudget') {
-            const num = Math.max(0, Number(value) || 0);
-            this.budgetRecoveryState.customAdjustments[monthKey][countryCode].baseBudget = num;
-        } else if (field === 'rolloverEnabled') {
-            this.budgetRecoveryState.customAdjustments[monthKey][countryCode].rolloverEnabled = Boolean(value);
-        }
-
-        // Recalculate preview
-        this.budgetRecoveryState.preview = storage.getBudgetRecoveryPreview(
-            'review',
-            this.budgetRecoveryState.customAdjustments
-        );
+        adjustments[monthKey] ||= {};
+        adjustments[monthKey][countryCode] = input;
+        this.budgetRecoveryState.preview = storage.getBudgetRecoveryPreview('review', adjustments);
         this.renderBudgetRecoveryModal();
     }
 
@@ -9071,6 +9018,9 @@ class App {
             this.budgetRecoveryState.customAdjustments
         );
         this.budgetRecoveryState.preview = preview;
+        const confirm = document.getElementById('btn-confirm-recovery');
+        if (confirm) confirm.disabled = !preview.canCommit || !preview.unfinalizedMonths.length;
+        const amount = (value, currency) => value === null ? 'Unavailable' : this.formatMoney(value, currency, { ignorePrivacy: true });
 
         const unfinalized = preview.unfinalizedMonths || [];
         const option = this.budgetRecoveryState.option;
@@ -9096,8 +9046,8 @@ class App {
             </div>
         `;
 
-        // 3 Recovery Option Cards
-        html += `
+        // Accounts without an enabled budget only need to confirm the period closure.
+        if (preview.requiresBudgetDecision) html += `
             <div class="recovery-options-group">
                 <div class="recovery-option-card ${option === 'review' ? 'active' : ''}" onclick="app.setBudgetRecoveryOption('review')">
                     <div class="recovery-opt-title">
@@ -9115,7 +9065,7 @@ class App {
                         <span>Continue Previous</span>
                     </div>
                     <div class="recovery-opt-desc">
-                        Apply previous recurring budget settings to missing months in chronological order.
+                        Use previous settings where historical budget settings are unavailable.
                     </div>
                 </div>
 
@@ -9125,11 +9075,17 @@ class App {
                         <span>Start Fresh</span>
                     </div>
                     <div class="recovery-opt-desc">
-                        Seal missing months with zero budget and zero carryover. Active month starts clean.
+                        Keep known historical budgets and start the active month without rollover.
                     </div>
                 </div>
             </div>
         `;
+
+        if (preview.missingConfiguration.length) {
+            html += `<p class="text-xs text-muted">${option === 'fresh'
+                ? 'Unavailable historical values will remain unknown.'
+                : 'Confirm missing budget and rollover settings, or choose an option above.'}</p>`;
+        }
 
         // Month-by-month details
         html += `<div class="recovery-months-list">`;
@@ -9145,7 +9101,8 @@ class App {
             ['JP', 'IN', 'DE'].forEach(code => {
                 const c = m.countries[code];
                 if (!c || !c.isConfigured) return;
-                const sym = (code === 'JP') ? '¥' : (code === 'IN') ? '₹' : '€';
+                const sym = c.currency;
+                const input = this.budgetRecoveryState.customAdjustments[m.monthKey]?.[code];
 
                 html += `
                     <div class="recovery-country-row">
@@ -9159,23 +9116,29 @@ class App {
                                 ${this.getProvenanceBadge(c.provenance)}
                             </div>
                             ${option === 'review' ? `
-                                <input type="number" class="recovery-input-budget" value="${this.escapeHtml(c.baseBudget)}"
+                                <input type="number" class="recovery-input-budget" value="${this.escapeHtml(input?.baseBudget ?? c.baseBudget ?? '')}"
                                     onchange="app.onRecoveryAdjustmentChange('${m.monthKey}', '${code}', 'baseBudget', this.value)">
+                                <select aria-label="Rollover setting for ${code} in ${m.monthKey}"
+                                    onchange="app.onRecoveryAdjustmentChange('${m.monthKey}', '${code}', 'rolloverEnabled', this.value)">
+                                    <option value="" ${c.rolloverEnabled === null && input?.rolloverEnabled === undefined ? 'selected' : ''}>Choose rollover</option>
+                                    <option value="true" ${(input?.rolloverEnabled ?? c.rolloverEnabled) === true ? 'selected' : ''}>Rollover on</option>
+                                    <option value="false" ${(input?.rolloverEnabled ?? c.rolloverEnabled) === false ? 'selected' : ''}>Rollover off</option>
+                                </select>
                             ` : `
-                                <span style="font-weight:500;color:#f8fafc;">${sym} ${c.baseBudget.toLocaleString()}</span>
+                                <span style="font-weight:500;color:#f8fafc;">${amount(c.baseBudget, sym)}</span>
                             `}
                         </div>
                         <div>
                             <div style="font-size:0.7rem;color:#94a3b8;margin-bottom:2px;">Expenses Spent</div>
-                            <span style="font-weight:500;color:#f43f5e;">${sym} ${c.spent.toLocaleString()}</span>
+                            <span style="font-weight:500;color:#f43f5e;">${amount(c.spent, sym)}</span>
                         </div>
                         <div>
                             <div style="font-size:0.7rem;color:#94a3b8;margin-bottom:2px;">Prior Inflow</div>
-                            <span style="font-weight:500;color:#94a3b8;">${sym} ${c.carryoverPrior.toLocaleString()}</span>
+                            <span style="font-weight:500;color:#94a3b8;">${amount(c.carryoverPrior, sym)}</span>
                         </div>
                         <div>
                             <div style="font-size:0.7rem;color:#94a3b8;margin-bottom:2px;">Rollover Out</div>
-                            <span style="font-weight:600;color:#34d399;">+ ${sym} ${c.rolloverAdded.toLocaleString()}</span>
+                            <span style="font-weight:600;color:#34d399;">${amount(c.rolloverAdded, sym)}</span>
                         </div>
                     </div>
                 `;
@@ -9206,8 +9169,8 @@ class App {
             html += `
                 <div class="recovery-active-col">
                     <div class="recovery-active-label">${code} Available:</div>
-                    <div class="recovery-active-val">${sym} ${c.totalAvailable.toLocaleString()}</div>
-                    <div style="font-size:0.68rem;color:#94a3b8;">Base ${sym}${c.baseBudget.toLocaleString()} + Rollover ${sym}${c.carryover.toLocaleString()}</div>
+                    <div class="recovery-active-val">${amount(c.totalAvailable, sym)}</div>
+                    <div style="font-size:0.68rem;color:#94a3b8;">Base ${amount(c.baseBudget, sym)} + Rollover ${amount(c.carryover, sym)}</div>
                 </div>
             `;
         });
@@ -9217,6 +9180,9 @@ class App {
             </div>
         `;
 
+        if (!preview.requiresBudgetDecision) {
+            html += '<p class="text-xs text-muted">Confirm to close the missed months and keep the existing ledger and wallet balances.</p>';
+        }
         contentEl.innerHTML = html;
         if (window.lucide && typeof window.lucide.createIcons === 'function') {
             lucide.createIcons();
@@ -9224,17 +9190,15 @@ class App {
     }
 
     getProvenanceBadge(prov) {
-        switch (prov) {
-            case 'user_confirmed_adjustment':
-                return '<span class="recovery-prov-badge" style="font-size:0.65rem;padding:2px 6px;border-radius:4px;background:rgba(59,130,246,0.15);color:#93c5fd;border:1px solid rgba(59,130,246,0.3);font-weight:500;">User Confirmed</span>';
-            case 'prior_closed_snapshot':
-                return '<span class="recovery-prov-badge" style="font-size:0.65rem;padding:2px 6px;border-radius:4px;background:rgba(168,85,247,0.15);color:#d8b4fe;border:1px solid rgba(168,85,247,0.3);font-weight:500;">Prior Snapshot</span>';
-            case 'explicit_zero_budget':
-                return '<span class="recovery-prov-badge" style="font-size:0.65rem;padding:2px 6px;border-radius:4px;background:rgba(148,163,184,0.15);color:#cbd5e1;border:1px solid rgba(148,163,184,0.3);font-weight:500;">Explicit Zero</span>';
-            case 'reused_active_setting':
-            default:
-                return '<span class="recovery-prov-badge" style="font-size:0.65rem;padding:2px 6px;border-radius:4px;background:rgba(16,185,129,0.15);color:#6ee7b7;border:1px solid rgba(16,185,129,0.3);font-weight:500;">Active Setting</span>';
-        }
+        const badges = {
+            user_confirmed_adjustment: ['User Confirmed', '59,130,246', '#93c5fd'],
+            explicit_continuation: ['Previous Settings', '168,85,247', '#d8b4fe'],
+            tracked_setting: ['Recorded Setting', '16,185,129', '#6ee7b7'],
+            unknown: ['Unavailable', '148,163,184', '#cbd5e1']
+        };
+        if (!badges[prov]) return '';
+        const [label, rgb, color] = badges[prov];
+        return `<span class="recovery-prov-badge" style="font-size:0.65rem;padding:2px 6px;border-radius:4px;background:rgba(${rgb},0.15);color:${color};border:1px solid rgba(${rgb},0.3);font-weight:500;">${label}</span>`;
     }
 
     showToast(message, type = 'info') {
@@ -9278,13 +9242,16 @@ class App {
             this.budgetRecoveryState.customAdjustments
         );
 
-        const result = await storage.runExclusive(async () => {
-            return storage.commitBudgetRecovery(
+        let result;
+        try {
+            result = await storage.commitBudgetRecovery(
                 this.budgetRecoveryState.option,
                 this.budgetRecoveryState.customAdjustments,
                 preview?.stateToken
             );
-        });
+        } catch (error) {
+            result = { success: false, error: error.message };
+        }
 
         if (result && result.success) {
             this.closeBudgetRecoveryModal();
@@ -9354,13 +9321,11 @@ class App {
         const allTxs = storage.state.transactions || [];
         const monthTxs = allTxs.filter(t => this.isTransactionInMonth(t, curMonth));
 
-        let monthIncome = 0;
-        let monthExpense = 0;
-        monthTxs.forEach(t => {
-            const amt = Number(t.amount || 0);
-            if (t.type === 'income') monthIncome += amt;
-            else if (t.type === 'expense') monthExpense += amt;
-        });
+        const activeCountries = storage.getActiveCountries();
+        const primary = storage.getPrimaryCountry();
+        const country = CountryConfig.get(activeCountries.includes(primary) ? primary : activeCountries[0]);
+        const { ordinaryIncome: monthIncome, ordinaryExpense: monthExpense, netCashFlow } =
+            walletManager.getRegionalCashFlow(country.code, monthTxs);
 
         if (step === 1) {
             // STEP 1: Review Monthly Financial Summary
@@ -9373,16 +9338,16 @@ class App {
 
                     <div class="closing-stats-grid">
                         <div style="background: rgba(255, 255, 255, 0.02); padding: 12px; border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.05);">
-                            <span class="text-xs text-muted">Total Recorded Income</span>
-                            <div class="font-bold text-success privacy-blur" style="font-size: 1.1rem; margin-top: 4px;">${this.formatMoney(monthIncome, '¥')}</div>
+                            <span class="text-xs text-muted">Recorded Income (${country.name})</span>
+                            <div class="font-bold text-success privacy-blur" style="font-size: 1.1rem; margin-top: 4px;">${this.formatMoney(monthIncome, country.currency)}</div>
                         </div>
                         <div style="background: rgba(255, 255, 255, 0.02); padding: 12px; border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.05);">
-                            <span class="text-xs text-muted">Total Recorded Expenses</span>
-                            <div class="font-bold text-danger privacy-blur" style="font-size: 1.1rem; margin-top: 4px;">${this.formatMoney(monthExpense, '¥')}</div>
+                            <span class="text-xs text-muted">Recorded Expenses (${country.name})</span>
+                            <div class="font-bold text-danger privacy-blur" style="font-size: 1.1rem; margin-top: 4px;">${this.formatMoney(monthExpense, country.currency)}</div>
                         </div>
                         <div style="background: rgba(255, 255, 255, 0.02); padding: 12px; border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.05);">
-                            <span class="text-xs text-muted">Period Net Retained</span>
-                            <div class="font-bold ${monthIncome - monthExpense >= 0 ? 'text-success' : 'text-danger'} privacy-blur" style="font-size: 1.1rem; margin-top: 4px;">${this.formatMoney(monthIncome - monthExpense, '¥')}</div>
+                            <span class="text-xs text-muted">Net Cash Flow (${country.name})</span>
+                            <div class="font-bold ${netCashFlow >= 0 ? 'text-success' : 'text-danger'} privacy-blur" style="font-size: 1.1rem; margin-top: 4px;">${this.formatMoney(netCashFlow, country.currency)}</div>
                         </div>
                     </div>
 
@@ -9393,7 +9358,7 @@ class App {
             `;
         } else if (step === 2) {
             // STEP 2: Confirm Wallet Closing Balances (Continuous Carry-Forward)
-            const wallets = Object.values(storage.state.wallets || {});
+            const wallets = Object.values(storage.reconstructPeriodEndWallets(curMonth));
             const walletRows = wallets.map(w => `
                 <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: rgba(255, 255, 255, 0.02); border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.05);">
                     <div style="display: flex; align-items: center; gap: 8px;">
@@ -9418,6 +9383,10 @@ class App {
             `;
         } else if (step === 3) {
             // STEP 3: Configure Next Month's Budgets (Section 6.2 rule: limit carried forward, NOT cushion!)
+            if (!storage.getActiveCountries().includes('JP') || !storage.isBudgetEnabled('JP')) {
+                contentEl.textContent = 'Enabled budgets will keep their regular amounts and apply their configured rollover settings.';
+                return;
+            }
             const opt = this.closingWizardState.budgetOption;
             const currentJpLimit = storage.state.jpTotalBudget || 0;
 
@@ -9425,7 +9394,7 @@ class App {
                 <div style="display: flex; flex-direction: column; gap: 14px;">
                     <div style="padding: 14px 18px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: var(--radius-md);">
                         <h4 style="margin: 0 0 4px 0; font-size: 0.95rem; color: #fbbf24;">Step 3: Configure Budgets for Next Month (${this.escapeHtml(nextMonth)})</h4>
-                        <p class="text-xs text-muted" style="margin: 0;"><strong>Rule 6.2 Carry-Forward Guarantee:</strong> Carry forward the allocated budget limit, NOT the unspent budget cushion. Unspent money is never treated as an automatic budget limit increase.</p>
+                        <p class="text-xs text-muted" style="margin: 0;">The regular budget stays separate from any unused allowance carried forward under the rollover setting.</p>
                     </div>
 
                     <div style="display: flex; flex-direction: column; gap: 10px;">
@@ -9445,7 +9414,7 @@ class App {
                                 ${opt === 'manual' ? `
                                     <div style="display: flex; align-items: center; gap: 10px; margin-top: 6px;">
                                         <label class="text-xs text-muted">Overall Japan Limit (¥):</label>
-                                        <input type="number" id="closing-manual-jp-input" value="${this.escapeHtml(this.closingWizardState.customJpBudget)}" step="1000" min="0" style="width: 140px; padding: 6px 8px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: var(--text-primary); font-size: 0.85rem;" onchange="app.closingWizardState.customJpBudget = Number(this.value)">
+                                        <input type="number" id="closing-manual-jp-input" value="${this.escapeHtml(this.closingWizardState.customJpBudget)}" step="1000" min="0" style="width: 140px; padding: 6px 8px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: var(--text-primary); font-size: 0.85rem;" onchange="app.closingWizardState.customJpBudget = this.value">
                                     </div>
                                 ` : ''}
                             </div>
@@ -9455,11 +9424,14 @@ class App {
             `;
         } else if (step === 4) {
             // STEP 4: Review Next Month's Opening State
-            let calculatedNextJpBudget = storage.state.jpTotalBudget || 0;
-            if (this.closingWizardState.budgetOption === 'manual') {
-                calculatedNextJpBudget = this.closingWizardState.customJpBudget || 0;
+            const nextBudgets = this._getClosingBudgetInputs();
+            const opening = storage.getMonthlyClosingPreview(curMonth, nextBudgets);
+            if (!opening.success) {
+                contentEl.textContent = opening.error;
+                return;
             }
-
+            this.closingWizardState.previewRevision = storage.state.revision;
+            const budgets = Object.values(opening.countries).filter(budget => budget.enabled);
             contentEl.innerHTML = `
                 <div style="display: flex; flex-direction: column; gap: 14px;">
                     <div style="padding: 14px 18px; background: rgba(62, 99, 221, 0.08); border: 1px solid rgba(62, 99, 221, 0.2); border-radius: var(--radius-md);">
@@ -9473,11 +9445,13 @@ class App {
                             <div class="font-bold text-primary" style="font-size: 1.15rem; margin-top: 4px;">${this.escapeHtml(nextMonth)}</div>
                             <span class="text-xs text-muted mt-2" style="display: block;">Continuous ledger transitions forward</span>
                         </div>
-                        <div style="background: rgba(255, 255, 255, 0.02); padding: 14px; border-radius: var(--radius-md); border: 1px solid rgba(255, 255, 255, 0.06);">
-                            <span class="text-xs text-muted">Allocated Monthly Budget Limit</span>
-                            <div class="font-bold text-success privacy-blur" style="font-size: 1.15rem; margin-top: 4px;">${this.formatMoney(calculatedNextJpBudget, '¥')}</div>
-                            <span class="text-xs text-muted mt-2" style="display: block;">Budget carry-forward rule strictly applied</span>
-                        </div>
+                        ${budgets.map(budget => `
+                            <div style="background: rgba(255, 255, 255, 0.02); padding: 14px;">
+                                <span class="text-xs text-muted">${budget.countryCode} Available Budget</span>
+                                <div class="font-bold text-success privacy-blur">${this.formatMoney(budget.nextTotalAvailable, budget.currency)}</div>
+                                <span class="text-xs text-muted">Regular ${this.formatMoney(budget.nextBaseBudget, budget.currency)} + rollover ${this.formatMoney(budget.rolloverAdded, budget.currency)}</span>
+                            </div>
+                        `).join('')}
                     </div>
 
                     <div style="padding: 12px; background: rgba(0, 0, 0, 0.2); border-radius: var(--radius-sm); font-size: 0.8rem; color: var(--text-secondary);">
@@ -9522,6 +9496,12 @@ class App {
         return typeof walletManager !== 'undefined' ? walletManager.isMonthClosed(monthKey) : false;
     }
 
+    _getClosingBudgetInputs() {
+        return this.closingWizardState.budgetOption === 'manual' &&
+            storage.getActiveCountries().includes('JP') && storage.isBudgetEnabled('JP')
+            ? { JP: { baseBudget: this.closingWizardState.customJpBudget } } : {};
+    }
+
     async executeMonthlyClosing() {
         const curMonth = this.closingWizardState.monthKey;
         const nextMonth = this.closingWizardState.nextMonthKey;
@@ -9533,32 +9513,15 @@ class App {
             return;
         }
 
-        // Calculate next budget limit
-        let nextJpBudget = storage.state.jpTotalBudget || 0;
-        if (this.closingWizardState.budgetOption === 'manual') {
-            nextJpBudget = this.closingWizardState.customJpBudget || 0;
+        let res;
+        try {
+            res = await storage.runExclusive(
+                () => storage.closeCurrentMonth('Monthly Closing Wizard', curMonth, this._getClosingBudgetInputs()),
+                { expectedRevision: this.closingWizardState.previewRevision }
+            );
+        } catch (error) {
+            res = { success: false, error: error.message };
         }
-
-        const res = await storage.runExclusive(async (state) => {
-            if (walletManager.isMonthClosed(curMonth)) {
-                return { success: false, error: `Month ${curMonth} is already closed.` };
-            }
-
-            // Close month authoritatively with multi-country rollover & carryover calculation
-            const snapshot = storage.closeCurrentMonth("Monthly Closing Wizard", curMonth);
-            if (!snapshot) {
-                return { success: false, error: "Failed to finalize month snapshot." };
-            }
-
-            // Advance current month key and set next allocated budget limit
-            state.currentMonthKey = nextMonth;
-            if (typeof storage.setTotalBudget === 'function') {
-                storage.setTotalBudget('JP', nextJpBudget);
-            } else {
-                state.jpTotalBudget = nextJpBudget;
-            }
-            return true;
-        });
 
         if (res && res.success !== false) {
             // Close wizard modal
@@ -9573,7 +9536,7 @@ class App {
                 this.renderBudgetsPage();
             }
 
-            alert(`Month ${curMonth} successfully closed! Next month ${nextMonth} is now active with Japan budget limit ${this.formatMoney(nextJpBudget, '¥')}.`);
+            alert(`Month ${curMonth} successfully closed! Next month ${nextMonth} is now active.`);
         } else {
             alert(res?.error || 'Failed to close month.');
         }

@@ -58,6 +58,10 @@ function createMockEnvironment() {
         isBudgetEnabled: (region) => Boolean(mockStorage.state.budgets?.[region]?.enabled),
         getTotalBudget: (region) => Number(mockStorage.state.budgets?.[region]?.monthlyTotal || 0),
         getCarryover: () => 0,
+        sumBudgetAmounts(region, base, carryover) {
+            const scale = region === 'JP' ? 1 : 100;
+            return (Math.round(base * scale) + Math.round(carryover * scale)) / scale;
+        },
         getBudgetRecoveryStatus: () => 'HEALTHY'
     };
 

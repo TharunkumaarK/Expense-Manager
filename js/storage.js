@@ -2324,7 +2324,7 @@ class StorageManager {
      * @returns {string[]} e.g. ["2026-08", "2026-09", "2026-10"]
      */
     getMonthRange(startKey, endKey) {
-        if (!startKey || !endKey || startKey >= endKey) return [];
+        if (![startKey, endKey].every(key => /^\d{4}-(0[1-9]|1[0-2])$/.test(key)) || startKey >= endKey) return [];
         const [startYear, startMonth] = startKey.split('-').map(Number);
         const [endYear, endMonth] = endKey.split('-').map(Number);
         if (!startYear || !startMonth || !endYear || !endMonth) return [];
@@ -2344,72 +2344,23 @@ class StorageManager {
         return months;
     }
 
-    /**
-     * Detect unfinalized calendar months requiring budget reconciliation.
-     * Guaranteed pure against unwanted mutations: only updates workflow state.
-     * @returns {string[]} Chronological list of unfinalized month keys.
-     */
     detectUnfinalizedMonths() {
-        const actualMonth = this.getCurrentMonthKey();
-        if (!this.state) return [];
-
-        // Exclude accounts still undergoing onboarding or brand-new accounts
-        if (this.state.preferences && this.state.preferences.onboardingCompleted === false) {
-            return [];
-        }
-        if (this.isNewUser()) {
-            return [];
-        }
-
-        const trackedMonth = this.state.currentMonthKey || actualMonth;
-        const monthsToCheck = this.getMonthRange(trackedMonth, actualMonth);
-
-        // Filter out any months already sealed and finalized in closedMonths
-        const unfinalized = monthsToCheck.filter(m => {
-            return !this.state.closedMonths || !this.state.closedMonths[m] || this.state.closedMonths[m].status !== 'closed';
-        });
-
-        if (unfinalized.length > 0) {
-            this.budgetRecoveryState = 'BUDGET_RECOVERY_REQUIRED';
-            this.unfinalizedMonths = unfinalized;
-            this.state.budgetRecoveryState = 'BUDGET_RECOVERY_REQUIRED';
-            this.state.unfinalizedMonths = unfinalized;
-            return unfinalized;
-        } else {
-            this.budgetRecoveryState = 'RESOLVED';
-            this.unfinalizedMonths = [];
-            this.state.budgetRecoveryState = 'RESOLVED';
-            this.state.unfinalizedMonths = [];
-            if (this.state.currentMonthKey !== actualMonth) {
-                this.state.currentMonthKey = actualMonth;
-                this.saveData();
-            }
-            return [];
-        }
+        if (!this.state || this.state.preferences?.onboardingCompleted === false || this.isNewUser()) return [];
+        return this.getMonthRange(this.state.currentMonthKey, this.getCurrentMonthKey())
+            .filter(month => this.state.closedMonths?.[month]?.status !== 'closed');
     }
 
     getBudgetRecoveryStatus() {
-        if (this.budgetRecoveryState) return this.budgetRecoveryState;
-        if (this.state && this.state.budgetRecoveryState) return this.state.budgetRecoveryState;
-        const unfinalized = this.detectUnfinalizedMonths();
-        return unfinalized.length > 0 ? 'BUDGET_RECOVERY_REQUIRED' : 'RESOLVED';
+        this.unfinalizedMonths = this.detectUnfinalizedMonths();
+        return this.unfinalizedMonths.length ? 'BUDGET_RECOVERY_REQUIRED' : 'RESOLVED';
     }
 
     checkRollover() {
+        if (this.getBudgetRecoveryStatus() === 'BUDGET_RECOVERY_REQUIRED') {
+            return { recoveryRequired: true, unfinalizedMonths: this.unfinalizedMonths };
+        }
         const actualMonth = this.getCurrentMonthKey();
-        if (!this.state.currentMonthKey) {
-            this.state.currentMonthKey = actualMonth;
-            this.saveData();
-            return { recoveryRequired: false };
-        }
-
-        const unfinalized = this.detectUnfinalizedMonths();
-        if (unfinalized.length > 0) {
-            console.log(`[StorageManager] Budget recovery required for unfinalized months: ${unfinalized.join(', ')}`);
-            return { recoveryRequired: true, unfinalizedMonths: unfinalized };
-        }
-
-        if (this.state.currentMonthKey !== actualMonth) {
+        if (!this.state.currentMonthKey || this.state.currentMonthKey < actualMonth) {
             this.state.currentMonthKey = actualMonth;
             this.saveData();
         }
@@ -2581,7 +2532,7 @@ class StorageManager {
             return { valid: false, error: 'Adjustments payload must be an object.' };
         }
         const validMonths = new Set(unfinalizedMonths || []);
-        const validCountries = new Set(['JP', 'IN', 'DE']);
+        const validCountries = new Set(this.getActiveCountries());
 
         for (const [mKey, countriesObj] of Object.entries(customAdjustments)) {
             // Strict calendar month validation rejecting 2026-00, 2026-13, 2026-99
@@ -2592,7 +2543,7 @@ class StorageManager {
             if (isNaN(year) || year < 2000 || year > 2099) {
                 return { valid: false, error: `Year in month key '${mKey}' out of valid range (2000-2099).` };
             }
-            if (validMonths.size > 0 && !validMonths.has(mKey)) {
+            if (!validMonths.has(mKey)) {
                 return { valid: false, error: `Month '${mKey}' is not in the unfinalized months list.` };
             }
             if (!countriesObj || typeof countriesObj !== 'object' || Array.isArray(countriesObj)) {
@@ -2635,385 +2586,217 @@ class StorageManager {
         return { valid: true };
     }
 
-    /**
-     * Compute a pure, read-only preview of budget reconciliation across unfinalized months.
-     * Does NOT mutate state.
-     *
-     * @param {string} option 'review' | 'continue' | 'fresh'
-     * @param {Object} customAdjustments Per-month adjustments { [monthKey]: { [countryCode]: { baseBudget, rolloverEnabled } } }
-     * @returns {Object} Complete projection of month-by-month closures and resulting active month carryover.
-     */
-    getBudgetRecoveryPreview(option = 'review', customAdjustments = {}) {
-        const unfinalized = this.detectUnfinalizedMonths();
-        const actualMonth = this.getCurrentMonthKey();
-        const supportedCountries = ['JP', 'IN', 'DE'];
+    _budgetScale(code) {
+        return 10 ** (CountryConfig.get(code)?.fractionDigits ?? 2);
+    }
 
-        // Strict engine-level validation for all adjustment inputs
-        if (customAdjustments && Object.keys(customAdjustments).length > 0) {
-            const valCheck = this.validateRecoveryAdjustments(customAdjustments, unfinalized);
-            if (!valCheck.valid) {
-                return {
-                    success: false,
-                    error: valCheck.error,
-                    unfinalizedMonths: unfinalized,
-                    monthsPreview: [],
-                    activeMonthSummary: { monthKey: actualMonth, countries: {} },
-                    stateToken: this.computeFinancialFingerprint()
-                };
-            }
-        }
+    sumBudgetAmounts(code, base, carryover) {
+        const scale = this._budgetScale(code);
+        return (Math.round(base * scale) + Math.round(carryover * scale)) / scale;
+    }
 
-        const monthsPreview = [];
-        const runningCarryover = {};
-
-        // Initialize incoming carryover for each country
-        supportedCountries.forEach(code => {
-            const b = (this.state.budgets && this.state.budgets[code]) || {};
-            // If there's an immediate prior closed month, read its carryover
-            const priorMonthKey = this.getMonthRange(this.state.currentMonthKey, actualMonth)[0];
-            let priorClosed = null;
-            if (this.state.closedMonths && priorMonthKey) {
-                const keys = Object.keys(this.state.closedMonths).filter(k => k < priorMonthKey).sort();
-                if (keys.length > 0) {
-                    priorClosed = this.state.closedMonths[keys[keys.length - 1]];
-                }
-            }
-            if (priorClosed && typeof priorClosed[`${code}RolloverAdded`] === 'number') {
-                runningCarryover[code] = priorClosed[`${code}RolloverAdded`];
-            } else {
-                runningCarryover[code] = Number(b.carryover || 0);
-            }
-        });
-
-        // Sequential calculation for every unfinalized month
-        unfinalized.forEach((mKey, idx) => {
-            const monthData = {
-                monthKey: mKey,
-                countries: {}
-            };
-
-            supportedCountries.forEach(code => {
-                const b = (this.state.budgets && this.state.budgets[code]) || { enabled: false, monthlyTotal: 0, rolloverEnabled: false };
-                const isEnabled = Boolean(b.enabled);
-                const defaultBaseBudget = Number(b.monthlyTotal || 0);
-                const defaultRolloverEnabled = Boolean(b.rolloverEnabled);
-
-                let baseBudget = defaultBaseBudget;
-                let rolloverEnabled = defaultRolloverEnabled;
-                let provenance = 'reused_active_setting';
-
-                // Look for prior closed snapshot
-                let priorSnapshotBudget = null;
-                if (this.state.closedMonths) {
-                    const keys = Object.keys(this.state.closedMonths).filter(k => k < mKey).sort();
-                    if (keys.length > 0) {
-                        const lastSnap = this.state.closedMonths[keys[keys.length - 1]];
-                        if (typeof lastSnap[`${code}TotalBudget`] === 'number') {
-                            priorSnapshotBudget = lastSnap[`${code}TotalBudget`];
-                        }
-                    }
-                }
-
-                if (option === 'fresh') {
-                    baseBudget = 0;
-                    rolloverEnabled = false;
-                    provenance = 'explicit_zero_budget';
-                } else if (option === 'review') {
-                    if (customAdjustments[mKey] && customAdjustments[mKey][code]) {
-                        if (typeof customAdjustments[mKey][code].baseBudget !== 'undefined') {
-                            baseBudget = Number(customAdjustments[mKey][code].baseBudget);
-                            provenance = 'user_confirmed_adjustment';
-                        }
-                        if (typeof customAdjustments[mKey][code].rolloverEnabled !== 'undefined') {
-                            rolloverEnabled = Boolean(customAdjustments[mKey][code].rolloverEnabled);
-                        }
-                    } else if (priorSnapshotBudget !== null) {
-                        baseBudget = priorSnapshotBudget;
-                        provenance = 'prior_closed_snapshot';
-                    }
-                } else if (option === 'continue') {
-                    if (priorSnapshotBudget !== null) {
-                        baseBudget = priorSnapshotBudget;
-                        provenance = 'prior_closed_snapshot';
-                    } else {
-                        provenance = 'reused_active_setting';
-                    }
-                }
-
-                const carryoverPrior = (option === 'fresh') ? 0 : runningCarryover[code];
-                const totalAvailable = baseBudget + carryoverPrior;
-
-                // Total actual expenses recorded in this month for this country
-                const spent = (this.state.transactions || [])
-                    .filter(tx => tx.type === 'expense' && tx.region === code && isStorageDateInMonth(tx.date, mKey))
-                    .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
-
-                let rolloverAdded = 0;
-                if (rolloverEnabled && (isEnabled || option === 'review' || option === 'continue')) {
-                    const unspent = totalAvailable - spent;
-                    if (unspent > 0) {
-                        rolloverAdded = (code === 'JP') ? Math.round(unspent) : Math.round(unspent * 100) / 100;
-                    }
-                }
-
-                // Update running carryover for the subsequent month
-                runningCarryover[code] = (option === 'fresh') ? 0 : rolloverAdded;
-
-                monthData.countries[code] = {
-                    countryCode: code,
-                    baseBudget,
-                    carryoverPrior,
-                    spent,
-                    totalAvailable,
-                    rolloverEnabled,
-                    rolloverAdded,
-                    provenance,
-                    isConfigured: isEnabled || baseBudget > 0 || spent > 0
-                };
-            });
-
-            monthsPreview.push(monthData);
-        });
-
-        // Summary for current active month
-        const activeMonthSummary = {
-            monthKey: actualMonth,
-            countries: {}
-        };
-        supportedCountries.forEach(code => {
-            const b = (this.state.budgets && this.state.budgets[code]) || { monthlyTotal: 0, enabled: false };
-            const baseBudget = Number(b.monthlyTotal || 0);
-            const resultingCarryover = (option === 'fresh') ? 0 : runningCarryover[code];
-            activeMonthSummary.countries[code] = {
-                countryCode: code,
-                baseBudget,
-                carryover: resultingCarryover,
-                totalAvailable: baseBudget + resultingCarryover,
-                isConfigured: Boolean(b.enabled) || baseBudget > 0
-            };
-        });
-
-        // Canonical financial revision fingerprint
-        const stateToken = this.computeFinancialFingerprint(this.state);
-
+    _projectBudgetMonth(monthKey, code, config, incoming, resetCarryover, provenance) {
+        const scale = this._budgetScale(code);
+        const currency = CountryConfig.get(code).currency;
+        const spent = (this.state.transactions || [])
+            .filter(tx => {
+                if (tx.type !== 'expense' || tx.region !== code || !isStorageDateInMonth(tx.date, monthKey)) return false;
+                const recorded = tx.currency || this.state.wallets?.[tx.walletId]?.currency || currency;
+                return CountryConfig.getCurrency(recorded) === currency;
+            })
+            .reduce((sum, tx) => sum + Math.round(Number(tx.amount || 0) * scale), 0);
+        const base = config && Number.isFinite(config.monthlyTotal) ? Math.round(config.monthlyTotal * scale) : null;
+        const enabled = config?.enabled ?? null;
+        const prior = enabled === false ? 0 : incoming === null ? null : Math.round(incoming * scale);
+        const available = enabled === false ? 0 : base === null || prior === null ? null : base + prior;
+        const unused = enabled === false ? 0 : available === null ? null : Math.max(0, available - spent);
+        const rollover = config?.rolloverEnabled ?? null;
+        const outgoing = resetCarryover || enabled === false || rollover === false ? 0 : unused;
+        const major = amount => amount === null ? null : amount / scale;
         return {
-            success: true,
-            option,
-            unfinalizedMonths: unfinalized,
-            monthsPreview,
-            activeMonthSummary,
-            stateToken
+            countryCode: code,
+            currency,
+            enabled,
+            baseBudget: major(base),
+            carryoverPrior: major(prior),
+            spent: major(spent),
+            totalAvailable: major(available),
+            unused: major(unused),
+            rolloverEnabled: rollover,
+            rolloverAdded: major(outgoing),
+            carryDecision: resetCarryover ? 'reset' : outgoing === null ? 'unknown' : rollover && enabled ? 'carry' : 'none',
+            provenance,
+            isConfigured: enabled !== false
         };
     }
 
-    /**
-     * Atomically commit the approved budget recovery plan with full rollback safety and concurrency validation.
-     *
-     * @param {string} option 'review' | 'continue' | 'fresh'
-     * @param {Object} customAdjustments Per-month adjustments
-     * @param {string|null} previewStateToken Token returned by getBudgetRecoveryPreview to guard against stale writes
-     * @returns {Object} Result { success: boolean, reconciledMonths?: string[], error?: string }
-     */
+    _readClosedBudget(snapshot, code) {
+        const monthlyTotal = snapshot[`${code}TotalBudget`] ?? snapshot[`${code.toLowerCase()}TotalBudget`];
+        const rolloverEnabled = snapshot[`${code}RolloverEnabled`];
+        const enabled = snapshot[`${code}BudgetEnabled`];
+        return Number.isFinite(monthlyTotal) && typeof rolloverEnabled === 'boolean' && typeof enabled === 'boolean'
+            ? { monthlyTotal, rolloverEnabled, enabled } : null;
+    }
+
+    getBudgetRecoveryPreview(option = 'review', customAdjustments = {}) {
+        const unfinalizedMonths = this.detectUnfinalizedMonths();
+        const actualMonth = this.getCurrentMonthKey();
+        const countries = this.getActiveCountries();
+        const monthsPreview = [];
+        const missingConfiguration = [];
+        const activeMonthSummary = { monthKey: actualMonth, countries: {} };
+        const response = {
+            success: true, canCommit: true, unfinalizedMonths, monthsPreview, activeMonthSummary, missingConfiguration,
+            requiresBudgetDecision: countries.some(code => this.isBudgetEnabled(code)),
+            stateToken: `${actualMonth}:${this.computePersistedStateFingerprint()}`
+        };
+        const validation = this.validateRecoveryAdjustments(customAdjustments, unfinalizedMonths);
+        if (!['review', 'continue', 'fresh'].includes(option) || !validation.valid) {
+            return { ...response, success: false, canCommit: false, error: validation.error || 'Invalid recovery decision.' };
+        }
+
+        const running = Object.fromEntries(countries.map(code => [code, this.getCarryover(code)]));
+        const known = Object.fromEntries(countries.map(code => [code, this.getBudgetConfig(code)]));
+        const trackedMonth = this.state.currentMonthKey;
+        const period = this.getMonthRange(trackedMonth, actualMonth);
+
+        for (const monthKey of period) {
+            const archived = this.state.closedMonths?.[monthKey];
+            if (archived?.status === 'closed') {
+                for (const code of countries) {
+                    known[code] = this._readClosedBudget(archived, code) || known[code];
+                    const outgoing = archived[`${code}RolloverAdded`] ?? archived[`${code.toLowerCase()}RolloverAdded`];
+                    running[code] = Number.isFinite(outgoing) ? Math.max(0, outgoing) : null;
+                }
+                continue;
+            }
+
+            const month = { monthKey, countries: {} };
+            for (const code of countries) {
+                const current = this.getBudgetConfig(code);
+                const adjustment = option === 'review' ? customAdjustments[monthKey]?.[code] : null;
+                let config = monthKey === trackedMonth ? current : current.enabled ? null
+                    : { enabled: false, monthlyTotal: null, rolloverEnabled: false };
+                let provenance = config ? 'tracked_setting' : 'unknown';
+                if (config?.enabled === false) provenance = 'budget_disabled';
+
+                if (current.enabled && adjustment && (config || (
+                    adjustment.baseBudget !== undefined && typeof adjustment.rolloverEnabled === 'boolean'
+                ))) {
+                    config = {
+                        enabled: true,
+                        monthlyTotal: adjustment.baseBudget === undefined ? config.monthlyTotal : Number(adjustment.baseBudget),
+                        rolloverEnabled: adjustment.rolloverEnabled ?? config?.rolloverEnabled
+                    };
+                    provenance = 'user_confirmed_adjustment';
+                } else if (!config && option === 'continue') {
+                    config = known[code];
+                    provenance = 'explicit_continuation';
+                }
+                if (config) known[code] = config;
+
+                const projection = this._projectBudgetMonth(monthKey, code, config, running[code],
+                    option === 'fresh' && monthKey === period.at(-1), provenance);
+                if (!config || (config.enabled && projection.totalAvailable === null)) {
+                    missingConfiguration.push({ monthKey, countryCode: code,
+                        field: projection.baseBudget === null ? 'budget' : 'incomingRollover' });
+                }
+                running[code] = projection.rolloverAdded;
+                month.countries[code] = projection;
+            }
+            monthsPreview.push(month);
+        }
+
+        for (const code of countries) {
+            const config = this.getBudgetConfig(code);
+            const baseBudget = Number(config.monthlyTotal || 0);
+            const carryover = option === 'fresh' || !config.enabled ? 0 : running[code];
+            activeMonthSummary.countries[code] = {
+                countryCode: code, currency: CountryConfig.get(code).currency,
+                enabled: config.enabled, isConfigured: config.enabled, baseBudget, carryover,
+                totalAvailable: !config.enabled ? 0 : carryover === null ? null : this.sumBudgetAmounts(code, baseBudget, carryover)
+            };
+        }
+
+        response.canCommit = option === 'fresh' || (missingConfiguration.length === 0 &&
+            Object.values(activeMonthSummary.countries).every(country => country.carryover !== null));
+        return response;
+    }
+
+    _closingSnapshot(monthKey, reason, countries) {
+        const snapshot = {
+            monthKey, label: monthKey, closedAt: new Date().toISOString(), reason, status: 'closed',
+            walletsSnapshot: this.reconstructPeriodEndWallets(monthKey), walletsSnapshotBasis: 'period_end'
+        };
+        if (monthKey === this.state.currentMonthKey) {
+            snapshot.categoriesSnapshot = JSON.parse(JSON.stringify(this.state.categories || {}));
+        }
+        for (const [code, budget] of Object.entries(countries)) {
+            snapshot[`${code}TotalBudget`] = budget.baseBudget;
+            snapshot[`${code}CarryoverPrior`] = budget.carryoverPrior;
+            snapshot[`${code}TotalAvailable`] = budget.totalAvailable;
+            snapshot[`${code}Spent`] = budget.spent;
+            snapshot[`${code}UnusedBudget`] = budget.unused;
+            snapshot[`${code}RolloverAdded`] = budget.rolloverAdded;
+            snapshot[`${code}BudgetEnabled`] = budget.enabled;
+            snapshot[`${code}RolloverEnabled`] = budget.rolloverEnabled;
+            snapshot[`${code}Provenance`] = budget.provenance;
+        }
+        for (const code of Object.keys(countries)) {
+            snapshot[`${code.toLowerCase()}TotalBudget`] = snapshot[`${code}TotalBudget`];
+        }
+        if (countries.JP) snapshot.jpRolloverAdded = snapshot.JPRolloverAdded;
+        return snapshot;
+    }
+
+    _sealClosingSnapshots(snapshots) {
+        this.state.closedMonths ||= {};
+        for (const snapshot of snapshots) this.state.closedMonths[snapshot.monthKey] = snapshot;
+        this.state.history = Object.values(this.state.closedMonths).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+        this._attachHistoryGetters(this.state);
+        this.state.unfinalizedMonths = this.detectUnfinalizedMonths();
+        this.state.budgetRecoveryState = this.state.unfinalizedMonths.length ? 'BUDGET_RECOVERY_REQUIRED' : 'RESOLVED';
+    }
+
     commitBudgetRecovery(option = 'review', customAdjustments = {}, previewStateToken = null) {
-        const unfinalized = this.detectUnfinalizedMonths();
-        if (unfinalized.length === 0) {
-            this.budgetRecoveryState = 'RESOLVED';
-            this.state.budgetRecoveryState = 'RESOLVED';
-            this.saveData();
-            return { success: true, reconciledMonths: [] };
+        if (!this.isInsideExclusiveTransaction()) {
+            return this.runExclusive(() => this.commitBudgetRecovery(option, customAdjustments, previewStateToken));
+        }
+        const preview = this.getBudgetRecoveryPreview(option, customAdjustments);
+        if (preview.unfinalizedMonths.length === 0) {
+            return { success: false, code: 'ALREADY_FINALIZED', error: 'These months are already finalized.' };
+        }
+        if (previewStateToken !== preview.stateToken) {
+            return { success: false, code: 'STATE_CONFLICT', conflict: true, error: 'Refresh the recovery preview before confirming.' };
+        }
+        if (!preview.success || !preview.canCommit) {
+            return { success: false, code: 'INVALID_ADJUSTMENTS', error: preview.error ||
+                'Confirm the missing budget settings, continue with previous settings, or start the active month fresh.' };
         }
 
-        // Concurrency Guard 1: In-memory revision fingerprint check
-        const currentFingerprint = this.computeFinancialFingerprint(this.state);
-        if (previewStateToken && previewStateToken !== currentFingerprint) {
-            return {
-                success: false,
-                code: 'STATE_CONFLICT',
-                conflict: true,
-                error: 'Financial state conflict detected: transactions or state changed elsewhere. Please refresh the reconciliation preview.'
-            };
+        const snapshots = preview.monthsPreview.map(month =>
+            this._closingSnapshot(month.monthKey, `Budget Recovery: ${option}`, month.countries));
+        for (const [code, budget] of Object.entries(preview.activeMonthSummary.countries)) {
+            if (this.state.budgets?.[code]) this.state.budgets[code].carryover = budget.carryover;
         }
-
-        // Cross-tab lock acquisition (unified coordinator or fallback lease)
-        if (!this.isInsideExclusiveTransaction() && !this.acquireRecoveryLock(5000)) {
-            return {
-                success: false,
-                code: 'STATE_CONFLICT',
-                conflict: true,
-                error: 'Another browser session is currently committing budget recovery. Please wait or refresh.'
-            };
-        }
-
-        try {
-            // Concurrency Guard 2: Fail-closed authoritative local storage verification
-            if (typeof localStorage !== 'undefined') {
-                let storedRaw;
-                try {
-                    storedRaw = localStorage.getItem(this.getActiveStorageKey());
-                } catch (storageErr) {
-                    return {
-                        success: false,
-                        code: 'STORAGE_UNAVAILABLE',
-                        error: `Authoritative local storage access error: ${storageErr.message || String(storageErr)}`
-                    };
-                }
-
-                if (storedRaw === null || storedRaw === undefined || storedRaw.trim() === '') {
-                    if (!this.isFirstLoad) {
-                        return {
-                            success: false,
-                            code: 'STORAGE_UNAVAILABLE',
-                            error: 'Authoritative local storage value is missing.'
-                        };
-                    }
-                } else {
-                    let storedState;
-                    try {
-                        storedState = JSON.parse(storedRaw);
-                    } catch (jsonErr) {
-                        return {
-                            success: false,
-                            code: 'INVALID_STORED_STATE',
-                            error: `Authoritative stored data is malformed JSON: ${jsonErr.message || String(jsonErr)}`
-                        };
-                    }
-
-                    if (!storedState || typeof storedState !== 'object' || !storedState.wallets || !Array.isArray(storedState.transactions)) {
-                        return {
-                            success: false,
-                            code: 'INVALID_STORED_STATE',
-                            error: 'Authoritative stored state lacks valid financial structures.'
-                        };
-                    }
-
-                    const storedFingerprint = this.computeFinancialFingerprint(storedState);
-                    if (storedFingerprint !== currentFingerprint) {
-                        return {
-                            success: false,
-                            code: 'STATE_CONFLICT',
-                            conflict: true,
-                            error: 'Financial state conflict detected: transactions or balances were modified in another tab. Please refresh the reconciliation preview.'
-                        };
-                    }
-                }
-            }
-
-            const preview = this.getBudgetRecoveryPreview(option, customAdjustments);
-            if (!preview.success) {
-                return {
-                    success: false,
-                    code: 'INVALID_ADJUSTMENTS',
-                    error: preview.error || 'Failed to generate reconciliation plan.'
-                };
-            }
-
-            // Snapshot authoritative pre-commit state for 100% complete rollback guarantee
-            const preCommitStateSnapshot = JSON.parse(JSON.stringify(this.state));
-            const preCommitRecoveryState = this.budgetRecoveryState;
-            const preCommitUnfinalized = Array.isArray(this.unfinalizedMonths) ? this.unfinalizedMonths.slice() : [];
-
-            try {
-                if (!this.state.closedMonths) {
-                    this.state.closedMonths = {};
-                }
-
-                const supportedCountries = ['JP', 'IN', 'DE'];
-
-                // Commit Phase: Sequential creation of immutable closed month snapshots
-                preview.monthsPreview.forEach(m => {
-                    if (this.state.closedMonths[m.monthKey] && this.state.closedMonths[m.monthKey].status === 'closed') {
-                        throw new Error(`Month ${m.monthKey} is already finalized and closed. Skipping duplicate rollover.`);
-                    }
-
-                    const snapshot = {
-                        monthKey: m.monthKey,
-                        label: m.monthKey,
-                        closedAt: new Date().toISOString(),
-                        reason: `Budget Recovery: ${option}`,
-                        walletsSnapshot: this.reconstructPeriodEndWallets(m.monthKey),
-                        status: 'closed'
-                    };
-
-                    supportedCountries.forEach(code => {
-                        const cData = m.countries[code];
-                        snapshot[`${code}TotalBudget`] = cData.baseBudget;
-                        snapshot[`${code}CarryoverPrior`] = cData.carryoverPrior;
-                        snapshot[`${code}Spent`] = cData.spent;
-                        snapshot[`${code}RolloverAdded`] = cData.rolloverAdded;
-                        snapshot[`${code}Provenance`] = cData.provenance;
-                    });
-
-                    // Legacy backward-compatibility
-                    snapshot.jpTotalBudget = snapshot.JPTotalBudget || 0;
-                    snapshot.jpRolloverAdded = snapshot.JPRolloverAdded || 0;
-
-                    this.state.closedMonths[m.monthKey] = snapshot;
-                });
-
-                // Update active month carryover in state.budgets
-                supportedCountries.forEach(code => {
-                    if (!this.state.budgets) {
-                        this.state.budgets = JSON.parse(JSON.stringify(defaultState.budgets));
-                    }
-                    if (!this.state.budgets[code]) {
-                        this.state.budgets[code] = { enabled: false, monthlyTotal: 0, rolloverEnabled: false, carryover: 0 };
-                    }
-                    this.state.budgets[code].carryover = preview.activeMonthSummary.countries[code].carryover;
-                });
-
-                const actualMonth = this.getCurrentMonthKey();
-                this.state.currentMonthKey = actualMonth;
-
-                // Stamp comprehensive recovery audit metadata including provenance summary
-                this.state.recoveryMetadata = {
-                    id: `recovery_${Date.now()}`,
-                    reconciledAt: new Date().toISOString(),
-                    periodStart: unfinalized[0],
-                    periodEnd: unfinalized[unfinalized.length - 1],
-                    activeMonth: actualMonth,
-                    option: option,
-                    countries: supportedCountries,
-                    reconciledMonths: unfinalized,
-                    provenanceSummary: preview.monthsPreview.map(m => ({
-                        monthKey: m.monthKey,
-                        countries: Object.fromEntries(
-                            supportedCountries.map(c => [c, m.countries[c]?.provenance || 'unknown'])
-                        )
-                    }))
-                };
-
-                // Re-derive history view from closedMonths
-                this.state.history = Object.values(this.state.closedMonths).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
-                this._attachHistoryGetters(this.state);
-
-                // Transition workflow state to RESOLVED
-                this.budgetRecoveryState = 'RESOLVED';
-                this.unfinalizedMonths = [];
-                this.state.budgetRecoveryState = 'RESOLVED';
-                this.state.unfinalizedMonths = [];
-
-                const saved = this.saveData();
-                if (saved === false) {
-                    throw new Error("Local persistence failed (storage quota or access error).");
-                }
-
-                return { success: true, reconciledMonths: unfinalized };
-            } catch (commitErr) {
-                console.error('[StorageManager] commitBudgetRecovery failed during commit. Rolling back completely...');
-                this.state = preCommitStateSnapshot;
-                this.budgetRecoveryState = preCommitRecoveryState;
-                this.unfinalizedMonths = preCommitUnfinalized;
-                this._attachBudgetAccessors(this.state);
-                this._attachHistoryGetters(this.state);
-                return {
-                    success: false,
-                    code: commitErr.message && commitErr.message.includes('Local persistence failed') ? 'PERSISTENCE_FAILED' : 'COMMIT_FAILED',
-                    error: commitErr.message || 'Recovery commit failed.'
-                };
-            }
-        } finally {
-            this.releaseRecoveryLock();
-        }
+        this.state.currentMonthKey = preview.activeMonthSummary.monthKey;
+        this.state.recoveryMetadata = {
+            id: `recovery_${Date.now()}`,
+            reconciledAt: new Date().toISOString(),
+            periodStart: preview.unfinalizedMonths[0],
+            periodEnd: preview.unfinalizedMonths.at(-1),
+            activeMonth: this.state.currentMonthKey,
+            option,
+            countries: Object.keys(preview.activeMonthSummary.countries),
+            reconciledMonths: preview.unfinalizedMonths,
+            missingConfiguration: preview.missingConfiguration,
+            provenanceSummary: preview.monthsPreview.map(({ monthKey, countries }) => ({
+                monthKey,
+                countries: Object.fromEntries(Object.entries(countries).map(([code, budget]) => [code, budget.provenance]))
+            }))
+        };
+        this._sealClosingSnapshots(snapshots);
+        return { success: true, reconciledMonths: preview.unfinalizedMonths };
     }
 
     /**
@@ -3064,90 +2847,51 @@ class StorageManager {
         return walletsSnapshot;
     }
 
-    closeCurrentMonth(reason = "Manual Close", targetMonthKey = null) {
-        if (!this.isInsideExclusiveTransaction()) {
-            return this.runExclusive(async () => {
-                return this.closeCurrentMonth(reason, targetMonthKey);
-            });
+    getMonthlyClosingPreview(monthKey = this.state.currentMonthKey || this.getCurrentMonthKey(), nextBudgets = {}) {
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey) ||
+            monthKey !== (this.state.currentMonthKey || this.getCurrentMonthKey()) || monthKey > this.getCurrentMonthKey()) {
+            return { success: false, error: 'Close the active accounting month first.' };
         }
+        const validation = this.validateRecoveryAdjustments({ [monthKey]: nextBudgets }, [monthKey]);
+        if (!validation.valid) return { success: false, error: validation.error };
+        const [year, month] = monthKey.split('-').map(Number);
+        const nextMonthKey = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 7);
+        const countries = {};
+        for (const code of this.getActiveCountries()) {
+            const config = this.getBudgetConfig(code);
+            const budget = this._projectBudgetMonth(monthKey, code, config, this.getCarryover(code), false, 'tracked_setting');
+            const nextBaseBudget = Number(nextBudgets[code]?.baseBudget ?? config.monthlyTotal ?? 0);
+            if (config.enabled && budget.totalAvailable === null) {
+                return { success: false, error: `Budget settings for ${code} could not be verified.` };
+            }
+            budget.nextBaseBudget = nextBaseBudget;
+            budget.nextTotalAvailable = config.enabled ? this.sumBudgetAmounts(code, nextBaseBudget, budget.rolloverAdded) : 0;
+            countries[code] = budget;
+        }
+        return { success: true, monthKey, nextMonthKey, countries };
+    }
 
+    closeCurrentMonth(reason = 'Manual Close', targetMonthKey = null, nextBudgets = {}) {
         const monthKey = targetMonthKey || this.state.currentMonthKey || this.getCurrentMonthKey();
-
-        if (!this.state.closedMonths) {
-            this.state.closedMonths = {};
+        const closed = this.state.closedMonths?.[monthKey];
+        if (!this.isInsideExclusiveTransaction()) {
+            if (closed?.status === 'closed') return closed;
+            return this.runExclusive(() => this.closeCurrentMonth(reason, monthKey, nextBudgets)).then(result =>
+                result?.code === 'ALREADY_FINALIZED' ? this.state.closedMonths?.[monthKey] : result);
         }
-
-        // Idempotency Safeguard: An already-closed month must never produce duplicate carryover or alter finalized snapshot
-        if (this.state.closedMonths[monthKey] && this.state.closedMonths[monthKey].status === 'closed') {
-            console.warn(`[StorageManager] Month ${monthKey} is already finalized and closed. Skipping duplicate rollover.`);
-            return this.state.closedMonths[monthKey];
+        if (closed?.status === 'closed') {
+            return { success: false, code: 'ALREADY_FINALIZED', error: 'This month is already closed.' };
         }
-
-        const walletsSnapshot = this.reconstructPeriodEndWallets(monthKey);
-
-        const snapshot = {
-            monthKey: monthKey,
-            label: monthKey,
-            closedAt: new Date().toISOString(),
-            reason: reason,
-            walletsSnapshot: walletsSnapshot,
-            categoriesSnapshot: JSON.parse(JSON.stringify(this.state.categories || {})),
-            status: 'closed'
-        };
-
-        const supportedCountries = ['JP', 'IN', 'DE'];
-        supportedCountries.forEach(code => {
-            if (!this.state.budgets) {
-                this.state.budgets = JSON.parse(JSON.stringify(defaultState.budgets));
-            }
-            if (!this.state.budgets[code]) {
-                this.state.budgets[code] = { enabled: false, monthlyTotal: 0, rolloverEnabled: false, carryover: 0 };
-            }
-            const b = this.state.budgets[code];
-            const isEnabled = Boolean(b.enabled);
-            const isRollover = Boolean(b.rolloverEnabled);
-            const baseBudget = Number(b.monthlyTotal || 0);
-            const currentCarryover = Number(b.carryover || 0);
-            const totalAvailable = baseBudget + currentCarryover;
-
-            // Compute total expense spent in monthKey for this country
-            const spent = (this.state.transactions || [])
-                .filter(tx => tx.type === 'expense' && tx.region === code && isStorageDateInMonth(tx.date, monthKey))
-                .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
-
-            let nextCarryover = 0;
-            if (isEnabled && isRollover) {
-                const unspent = totalAvailable - spent;
-                if (unspent > 0) {
-                    nextCarryover = (code === 'JP') ? Math.round(unspent) : Math.round(unspent * 100) / 100;
-                }
-            }
-
-            snapshot[`${code}TotalBudget`] = baseBudget;
-            snapshot[`${code}CarryoverPrior`] = currentCarryover;
-            snapshot[`${code}Spent`] = spent;
-            snapshot[`${code}RolloverAdded`] = nextCarryover;
-
-            // Update carryover for subsequent month (does not mutate recurring base monthlyTotal)
-            b.carryover = nextCarryover;
-        });
-
-        // Legacy compatibility properties
-        snapshot.jpTotalBudget = this.state.jpTotalBudget || snapshot.JPTotalBudget || 0;
-        snapshot.jpRolloverAdded = snapshot.JPRolloverAdded || 0;
-
-        this.state.closedMonths[monthKey] = snapshot;
-
-        // Derive history view directly from closedMonths so they share identical object references
-        this.state.history = Object.values(this.state.closedMonths).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
-        this._attachHistoryGetters(this.state);
-
-        // Re-evaluate unfinalized months
-        this.detectUnfinalizedMonths();
-
-        // GUARD: Continuous Ledger must NEVER clear this.state.transactions!
-        // All transactions remain in the continuous collection.
-        this.saveData();
+        const preview = this.getMonthlyClosingPreview(monthKey, nextBudgets);
+        if (!preview.success) return preview;
+        const snapshot = this._closingSnapshot(monthKey, reason, preview.countries);
+        for (const [code, budget] of Object.entries(preview.countries)) {
+            if (!this.state.budgets?.[code]) continue;
+            this.state.budgets[code].carryover = budget.rolloverAdded;
+            if (nextBudgets[code]?.baseBudget !== undefined) this.state.budgets[code].monthlyTotal = budget.nextBaseBudget;
+        }
+        this.state.currentMonthKey = preview.nextMonthKey;
+        this._sealClosingSnapshots([snapshot]);
         return snapshot;
     }
 
@@ -3544,7 +3288,7 @@ class StorageManager {
     getCarryover(countryCode) {
         if (!countryCode || !this.state.budgets) return 0;
         const code = countryCode.toUpperCase();
-        return Number(this.state.budgets[code]?.carryover || 0);
+        return this.isBudgetEnabled(code) ? Math.max(0, Number(this.state.budgets[code]?.carryover) || 0) : 0;
     }
 
     /**
@@ -3574,7 +3318,7 @@ class StorageManager {
         const code = (countryCode || 'JP').toUpperCase();
         const base = this.getTotalBudget(code);
         const carry = this.getCarryover(code);
-        return base + carry;
+        return this.isBudgetEnabled(code) ? this.sumBudgetAmounts(code, base, carry) : 0;
     }
 
     /**
@@ -3647,7 +3391,7 @@ class StorageManager {
             if (typeof state.budgets[code].carryover !== 'number') {
                 state.budgets[code].carryover = 0;
             }
-            if (!state.budgets[code].enabled || !state.budgets[code].rolloverEnabled) {
+            if (!state.budgets[code].enabled) {
                 state.budgets[code].carryover = 0;
             }
 

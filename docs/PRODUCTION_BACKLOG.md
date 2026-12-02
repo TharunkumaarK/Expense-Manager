@@ -31,11 +31,11 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 
 ### PROD-004 — Regional remittance cash-flow accounting
 - **Priority:** P1
-- **Status:** Confirmed - Open (Reproduced in Phase 1 Playwright test as expected failure)
-- **Affected Modules:** `js/app.js` (`renderMonthlySummary`, lines 3995-4001), `js/wallet.js`, `js/charts.js`
+- **Status:** Resolved in Phase 3A
+- **Affected Modules:** `js/wallet.js` (`getRegionalCashFlow`), `js/app.js` (dashboard, Japan analytics, reports), `js/print-report.js`
 - **Root Cause:** `renderMonthlySummary()` iterates `activeTxs` and only accumulates `tx.region === region` when `tx.type === 'income' || tx.type === 'expense'`, excluding outgoing/incoming `remittance` flows.
 - **Risk:** Dashboard Monthly Cash Flow misstates regional inflow/outflow and net flow whenever money moves internationally between user wallets.
-- **Verification Status:** Reproduced via deterministic Playwright test in `tests/e2e/financial-smoke.spec.js` (checking regional Monthly Cash Flow after an international remittance, annotated `PROD-004`).
+- **Verification:** The normal `PROD-004` browser regression in `tests/e2e/financial-smoke.spec.js` checks exact labeled totals, both remittance directions, domestic transfer neutrality, reporting period and currency, PDF output, edits, deletion, and reload.
 - **Acceptance Criteria:** Outgoing remittances count toward source country's regional cash outflow (`sourceAmount`), incoming remittances count toward destination country's regional cash inflow (`destAmount`), domestic transfers stay cash-flow neutral, and remittances never pollute earned income or category budgets.
 
 ### PROD-005 — Inconsistent country analytics
@@ -80,10 +80,10 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 
 ### PROD-010 — Confusing monthly closing and rollover workflow
 - **Priority:** P1
-- **Status:** Confirmed - Open
-- **Affected Modules:** `js/app.js` (`openBudgetRecoveryModal`, `renderBudgetRecoveryModal`, `setBudgetRecoveryOption`, closing wizard), `js/storage.js` (`getBudgetRecoveryPreview`, `executeBudgetRecoveryCommit`)
+- **Status:** Financial calculations and state transitions corrected in Phase 3A. Presentation and interaction remain open for Phase 3B.
+- **Affected Modules:** `js/app.js` (closing wizard and recovery modal), `js/storage.js` (`getBudgetRecoveryPreview`, `commitBudgetRecovery`, `getMonthlyClosingPreview`)
 - **Risk:** Users encountering an ordinary missed-month transition face opaque accounting jargon ("Unfinalized Accounting Period", "Review Missed Months / Continue Previous / Start Fresh", sparse numeric columns) instead of a clear explanation of prior budget, actual spending, unused budget, carry-forward decision, and resulting new-month available budget.
-- **Verification Status:** Regression assertions in `tests/e2e/closing-recovery.spec.js` confirm read-only preview non-mutation, rollover math boundaries, budgeting-disabled country handling, and UI state behavior.
+- **Verification:** `tests/e2e/closing-recovery.spec.js` and `scratch/test_final_release_targeted_integrity.js` cover read-only previews, rollover boundaries, disabled budgeting, missing history, and pending recovery after a cloud failure. The financial preview contract is documented in [Financial Rules and Invariants](FINANCIAL_INVARIANTS.md#4-budgets-rollover--monthly-closing).
 - **Acceptance Criteria:** Plain-language transition UX clearly surfacing previous available budget, actual spent, unused difference, carry-forward choice, and resulting available budget while preserving exact rollover invariants and explicit confirmation.
 
 

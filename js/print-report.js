@@ -78,14 +78,18 @@ class FinancialPrintReport {
             }
         }
         const tagged = transactions.map(tx => ({ tx, region: this.transactionRegion(tx, archived), snapshot: archived }));
-        const scoped = selectedRegion ? tagged.filter(record => record.region === selectedRegion) : tagged;
+        const inRegion = ({ tx, region, snapshot }, code) => tx.type === 'remittance'
+            ? walletManager.getRemittanceLegs(tx, snapshot?.walletsSnapshot || this.state.wallets).some(leg => leg.region === code)
+            : region === code;
+        const scoped = selectedRegion ? tagged.filter(record => inRegion(record, selectedRegion)) : tagged;
 
-        // Recovery copies a live wallet object into historical records. That copy is not a period balance.
-        const captured = archived && !/^Budget Recovery\b/i.test(archived.reason || '') && archived.walletsSnapshot;
+        // Older recovery snapshots stored a copy of live balances without rewinding to period end.
+        const captured = archived && (archived.walletsSnapshotBasis === 'period_end' ||
+            !/^Budget Recovery\b/i.test(archived.reason || '')) && archived.walletsSnapshot;
         const wallets = current ? this.state.wallets : captured || null;
         const regions = selectedRegion ? [selectedRegion] : this.countries
             .filter(country => (current && storage.getActiveCountries().includes(country.code)) ||
-                scoped.some(record => record.region === country.code) ||
+                scoped.some(record => inRegion(record, country.code)) ||
                 Object.values(wallets || {}).some(wallet => wallet?.region === country.code) ||
                 this.monthlyBudget(country.code, archived, current) > 0)
             .map(country => country.code);
@@ -106,7 +110,8 @@ class FinancialPrintReport {
         const region = data.region === 'ALL' ? null : data.region;
         const walletRegion = this.state.wallets?.[data.wallet]?.region;
         const regions = region ? [region] : this.countries
-            .filter(country => records.some(record => record.region === country.code) ||
+            .filter(country => records.some(record => record.region === country.code || (record.tx.type === 'remittance' &&
+                walletManager.getRemittanceLegs(record.tx, this.state.wallets).some(leg => leg.region === country.code))) ||
                 (walletRegion ? walletRegion === country.code : !records.length && storage.getActiveCountries().includes(country.code)))
             .map(country => country.code);
         return {
@@ -137,9 +142,10 @@ class FinancialPrintReport {
         if (!archived) return null;
 
         const base = archived[`${region}TotalBudget`] ?? archived[`${region.toLowerCase()}TotalBudget`];
-        const prior = archived[`${region}CarryoverPrior`] ?? 0;
-        if (base == null || archived[`${region}Provenance`] === 'unknown') return null;
-        const total = Number(base) + Number(prior);
+        const prior = archived[`${region}CarryoverPrior`];
+        if (base == null || prior === null || archived[`${region}BudgetEnabled`] === false ||
+            archived[`${region}Provenance`] === 'unknown') return null;
+        const total = storage.sumBudgetAmounts(region, Number(base), Number(prior ?? 0));
         return Number.isFinite(total) && total > 0 ? total : null;
     }
 
@@ -162,7 +168,12 @@ class FinancialPrintReport {
         for (const record of records) {
             const { tx, region } = record;
             if (tx.type === 'expense' || tx.type === 'income') {
-                add(region, this.transactionCurrency(tx, region, archived) || '').records.push(tx);
+                const currency = this.transactionCurrency(tx, region, archived) || '';
+                add(region, currency).records.push({ ...tx, region, currency });
+            } else if (tx.type === 'remittance') {
+                for (const leg of walletManager.getRemittanceLegs(tx, archived?.walletsSnapshot || this.state.wallets)) {
+                    if (regions.includes(leg.region)) add(leg.region, leg.currency).records.push(tx);
+                }
             } else if (CountryConfig.get(region)) {
                 add(region, CountryConfig.get(region).currency);
             }
@@ -194,16 +205,16 @@ class FinancialPrintReport {
         for (const [id, budget] of limits) {
             if (budget > 0) addCategory(id);
         }
-        let income = 0;
         for (const tx of report.records) {
             const amount = Number(tx.amount);
             if (!Number.isFinite(amount)) continue;
-            if (tx.type === 'income') income += amount;
-            else if (tx.type === 'expense') addCategory(tx.categoryId || tx.category || '').spent += amount;
+            if (tx.type === 'expense') addCategory(tx.categoryId || tx.category || '').spent += amount;
         }
         const sorted = [...categories.values()].sort((a, b) => b.spent - a.spent || a.name.localeCompare(b.name));
         const expense = sorted.reduce((total, category) => total + category.spent, 0);
-        return { ...report, income, expense, categories: sorted, budget: eligible ? this.monthlyBudget(region, archived, current) : null };
+        const cashFlow = walletManager.getRegionalCashFlow(region, [...new Set(report.records)], currency,
+            archived?.walletsSnapshot || this.state.wallets);
+        return { ...report, expense, cashFlow, categories: sorted, budget: eligible ? this.monthlyBudget(region, archived, current) : null };
     }
 
     render(title, sections) {
@@ -247,7 +258,7 @@ class FinancialPrintReport {
         return `<section class="pdf-region">
             <h3>${country ? this.app.getCountryFlagSvg(region) : ''} ${e(name)} <small>${e(code || 'Currency unavailable')}</small></h3>
             ${this.renderDistribution(report, chartId)}
-            ${this.renderBudget('Overall budget', expense, budget, currency, report.income)}
+            ${this.renderBudget('Overall budget', expense, budget, currency, report.cashFlow)}
             ${categories.length ? `<h4 class="pdf-section-title">By category</h4>
                 ${this.pairs(categories).map(pair => `<div class="pdf-category-row">${pair.map(category =>
                     this.renderBudget(category.name, category.spent, category.budget, currency, null, category.icon)).join('')}</div>`).join('')}` : ''}
@@ -333,7 +344,7 @@ class FinancialPrintReport {
         return new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value);
     }
 
-    renderBudget(name, spent, budget, currency, income = null, icon = null) {
+    renderBudget(name, spent, budget, currency, cashFlow = null, icon = null) {
         const e = value => this.app.escapeHtml(value);
         const hasBudget = Number.isFinite(budget) && budget > 0;
         const utilization = hasBudget ? spent / budget * 100 : 0;
@@ -349,8 +360,9 @@ class FinancialPrintReport {
             ${hasBudget ? `<div class="pdf-progress" data-tone="${tone}"><span style="width:${Math.max(0, Math.min(utilization, 100))}%"></span></div>
                 <div class="pdf-budget-meta"><span>${this.percent(utilization)}% used</span>
                 <span>${this.money(Math.abs(budget - spent), currency)} ${over ? 'over' : 'remaining'}</span></div>` : ''}
-            ${income !== null ? `<div class="pdf-region-totals"><span>Income <b>${this.money(income, currency)}</b></span>
-                <span>Net <b>${this.money(Math.abs(income - spent), currency, income < spent ? '−' : income > spent ? '+' : '')}</b></span></div>` : ''}
+            ${cashFlow ? `<div class="pdf-region-totals"><span>Total inflows <b>${this.money(cashFlow.totalInflow, currency)}</b></span>
+                <span>Total outflows <b>${this.money(cashFlow.totalOutflow, currency)}</b></span>
+                <span>Net cash flow <b>${this.money(cashFlow.netCashFlow, currency)}</b></span></div>` : ''}
         </div>`;
     }
 

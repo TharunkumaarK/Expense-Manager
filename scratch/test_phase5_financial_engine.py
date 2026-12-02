@@ -381,6 +381,8 @@ async def run_phase5_tests():
                 // 4. INDEPENDENT MULTI-COUNTRY BUDGET ROLLOVER ENGINE
                 // =========================================================================
                 setupCleanTestState();
+                storage.getCurrentMonthKey = () => '2026-12';
+                storage.state.preferences.activeCountries = ['JP', 'IN', 'DE'];
 
                 // Setup budgets: JP=100,000 (rollover on), IN=50,000 (rollover on), DE=2,500 (rollover off)
                 storage.state.budgets.JP = {{ enabled: true, monthlyTotal: 100000, rolloverEnabled: true, carryover: 0 }};
@@ -428,10 +430,10 @@ async def run_phase5_tests():
                 assert('T4-15', 'December rollover correctly carries remaining 15,000 cushion', decSnap.JPRolloverAdded === 15000);
                 assert('T4-16', 'January carryover is 15,000', storage.getCarryover('JP') === 15000);
 
-                // Test disabling rollover wipes carryover safely
+                // Disabling outgoing rollover retains the allowance already earned in December.
                 await storage.setBudgetEnabled('JP', true, 100000, false);
-                assert('T4-17', 'Disabling rollover resets carryover to 0', storage.getCarryover('JP') === 0);
-                assert('T4-18', 'Total available returns to base budget', storage.getTotalAvailableBudget('JP') === 100000);
+                assert('T4-17', 'Disabling rollover preserves incoming carryover', storage.getCarryover('JP') === 15000);
+                assert('T4-18', 'Total available still includes incoming carryover', storage.getTotalAvailableBudget('JP') === 115000);
 
                 // =========================================================================
                 // 5. WALLET RENDERING & EVENT SECURITY (XSS & INJECTION PROTECTION)

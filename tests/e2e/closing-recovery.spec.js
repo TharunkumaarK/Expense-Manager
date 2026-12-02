@@ -46,7 +46,7 @@ test.describe('Monthly Closing and Budget Recovery (Deterministic Clock)', () =>
         expect(guard.pageErrors).toEqual([]);
     });
 
-    test('triggers missed-month budget recovery for 1 missed month and multi-month gaps without preview mutating state', async ({ context, page }) => {
+    test('recovers multiple missed months chronologically without preview mutations', async ({ context, page }) => {
         // Current clock is Dec 2026, while user last closed before Oct 2026 -> missed Oct & Nov (2 months)
         await page.clock.install({ time: new Date('2026-12-10T10:00:00Z') });
         const guard = attachConsoleGuard(page);
@@ -96,11 +96,67 @@ test.describe('Monthly Closing and Budget Recovery (Deterministic Clock)', () =>
         await page.locator('#budget-recovery-banner button').click();
         await expect(recoveryModal).toHaveClass(/active/);
 
+        await expect(page.locator('#btn-confirm-recovery')).toBeDisabled();
+        await page.locator('.recovery-option-card', { hasText: 'Continue Previous' }).click();
         await page.click('#btn-confirm-recovery');
         await expect(recoveryModal).not.toHaveClass(/active/);
         await expect(page.locator('#budget-recovery-banner')).toBeHidden();
-        expect(backend.getCloudState()?.currentMonthKey).toBe('2026-12');
-        expect(Object.keys(backend.getCloudState()?.closedMonths || {})).toEqual(expect.arrayContaining(['2026-10', '2026-11']));
+        await expect.poll(() => backend.getCloudState()?.currentMonthKey).toBe('2026-12');
+        const saved = backend.getCloudState();
+        expect(saved.closedMonths['2026-10']).toMatchObject({ JPTotalBudget: 80000, JPSpent: 30000, JPRolloverAdded: 50000, INRolloverAdded: 0 });
+        expect(saved.closedMonths['2026-11']).toMatchObject({ JPCarryoverPrior: 50000, JPTotalAvailable: 130000, JPSpent: 95000, JPRolloverAdded: 35000 });
+        expect(saved.budgets.JP).toMatchObject({ monthlyTotal: 80000, carryover: 35000 });
+        expect(saved.transactions).toEqual(staleMultiMonthState.transactions);
+        for (const [id, wallet] of Object.entries(staleMultiMonthState.wallets)) {
+            expect(saved.wallets[id].balance).toBe(wallet.balance);
+        }
+        expect(guard.pageErrors).toEqual([]);
+    });
+
+    test('starts fresh after one missed month and retries a pending closing after reload', async ({ context, page }) => {
+        await page.clock.install({ time: new Date('2026-12-10T10:00:00Z') });
+        const guard = attachConsoleGuard(page, { allowNetworkErrors: true });
+        const state = createStandardState({
+            currentMonthKey: '2026-11',
+            budgets: { JP: { enabled: true, monthlyTotal: 40000, carryover: 5000, rolloverEnabled: true } },
+            transactions: [
+                { id: 'tx-nov', type: 'expense', walletId: 'Salary Account', region: 'JP', currency: '¥', amount: 15000, categoryId: 'jp-food', date: '2026-11-18', note: 'November groceries', timestamp: Date.parse('2026-11-18T10:00:00Z') }
+            ]
+        });
+        const backend = createMockSupabaseBackend({ initialCloudState: state });
+        await backend.install(context);
+        await loginViaUI(page, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
+
+        const recovery = page.locator('#budget-recovery-modal');
+        const closing = { JPTotalBudget: 40000, JPCarryoverPrior: 5000, JPTotalAvailable: 45000, JPSpent: 15000, JPUnusedBudget: 30000, JPRolloverAdded: 0 };
+        const localState = () => page.evaluate(prefix => {
+            const key = Object.keys(localStorage).find(item => item.startsWith(`${prefix}_`) && /^[a-f0-9-]{36}$/.test(item.slice(prefix.length + 1)));
+            return JSON.parse(localStorage.getItem(key));
+        }, DEV_APP_STORAGE_PREFIX);
+        await expect(recovery).toHaveClass(/active/);
+        await recovery.getByText('Start Fresh', { exact: true }).click();
+        backend.offline = true;
+        await page.locator('#btn-confirm-recovery').click();
+        await expect(recovery).not.toHaveClass(/active/);
+        expect(await localState()).toMatchObject({
+            _localSync: { kind: 'pending' },
+            currentMonthKey: '2026-12',
+            budgets: { JP: { monthlyTotal: 40000, carryover: 0 } },
+            closedMonths: { '2026-11': closing }
+        });
+        expect(backend.getCloudState().currentMonthKey).toBe('2026-11');
+
+        await page.reload();
+        await expect(page.locator('#app-content')).toBeVisible();
+        await expect(recovery).not.toHaveClass(/active/);
+        expect((await localState()).closedMonths['2026-11']).toMatchObject(closing);
+        backend.offline = false;
+        await page.evaluate(() => window.dispatchEvent(new Event('online')));
+        await expect.poll(() => backend.getCloudState().currentMonthKey).toBe('2026-12');
+        const saved = backend.getCloudState();
+        expect(saved.closedMonths['2026-11']).toMatchObject(closing);
+        expect(saved.transactions).toEqual(state.transactions);
+        expect(saved.wallets['Salary Account'].balance).toBe(state.wallets['Salary Account'].balance);
         expect(guard.pageErrors).toEqual([]);
     });
 

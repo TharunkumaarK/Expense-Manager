@@ -470,6 +470,80 @@ async function runReleaseGateTests() {
             octWallets['Savings'].balance === 50000);
     }
 
+    // Recovery calculations must preserve known budgets even when the next month starts fresh.
+    {
+        const { storage, localStorage } = createHarness();
+        storage.getCurrentMonthKey = () => '2026-11';
+        storage.state.currentMonthKey = '2026-10';
+        storage.state.preferences.onboardingCompleted = true;
+        storage.state.preferences.activeCountries = ['JP', 'IN', 'DE'];
+        storage.state.budgets = {
+            JP: { enabled: true, monthlyTotal: 10000, carryover: 2500, rolloverEnabled: true },
+            IN: { enabled: true, monthlyTotal: 100.10, carryover: 0.20, rolloverEnabled: false },
+            DE: { enabled: false, monthlyTotal: 300, carryover: 50, rolloverEnabled: true }
+        };
+        storage.state.transactions = [
+            { id: 'oct-jp', type: 'expense', amount: 4000, region: 'JP', date: '2026-10-15' },
+            { id: 'oct-in', type: 'expense', amount: 100.30, region: 'IN', date: '2026-10-31' },
+            { id: 'oct-de', type: 'expense', amount: 20, region: 'DE', date: '2026-10-31' },
+            { id: 'nov-jp', type: 'expense', amount: 21000, region: 'JP', date: '2026-11-01' },
+            { id: 'invalid', type: 'expense', amount: 9000, region: 'JP', date: '2026-10-32' }
+        ];
+        const before = JSON.stringify(storage.state);
+        const carry = storage.getBudgetRecoveryPreview('continue');
+        const fresh = storage.getBudgetRecoveryPreview('fresh');
+        const october = fresh.monthsPreview[0].countries;
+        check('F04.10: Fresh preview preserves regular budget, incoming rollover and actual spending',
+            october.JP.baseBudget === 10000 && october.JP.carryoverPrior === 2500 && october.JP.spent === 4000);
+        check('F04.11: Fresh preview keeps the unused amount and resets only the next allowance',
+            october.JP.unused === 8500 && october.JP.rolloverAdded === 0 && fresh.activeMonthSummary.countries.JP.totalAvailable === 10000);
+        check('F04.12: Carry option adds unused allowance separately to the next regular budget',
+            carry.activeMonthSummary.countries.JP.totalAvailable === 18500);
+        check('F04.13: Exact consumption and disabled budgeting produce no outgoing rollover',
+            carry.monthsPreview[0].countries.IN.unused === 0 && carry.monthsPreview[0].countries.IN.rolloverAdded === 0 &&
+            carry.monthsPreview[0].countries.DE.rolloverAdded === 0 && carry.monthsPreview[0].countries.DE.spent === 20);
+        check('F04.14: Preview leaves accounting state untouched', JSON.stringify(storage.state) === before);
+        storage.getCurrentMonthKey = () => '2026-12';
+        const review = storage.getBudgetRecoveryPreview('review');
+        check('F04.15: Missing historical settings require a decision rather than inventing values',
+            review.canCommit === false && review.monthsPreview[1].countries.JP.baseBudget === null);
+        const resolved = storage.getBudgetRecoveryPreview('continue');
+        check('F04.16: Explicit continuation passes the October allowance to November and bounds overspend at zero',
+            resolved.monthsPreview[1].countries.JP.carryoverPrior === 8500 &&
+            resolved.monthsPreview[1].countries.JP.unused === 0 && resolved.activeMonthSummary.countries.JP.carryover === 0);
+        storage.state.transactions = storage.state.transactions.filter(tx => tx.id !== 'invalid');
+        storage.state.transactions.find(tx => tx.id === 'oct-in').amount = 80.10;
+        storage.saveData();
+        const ready = storage.getBudgetRecoveryPreview('continue');
+        check('F04.17: Disabling outgoing rollover leaves the verified incoming allowance available',
+            ready.monthsPreview[0].countries.IN.totalAvailable === 100.30 &&
+            ready.monthsPreview[0].countries.IN.unused === 20.20 && ready.monthsPreview[0].countries.IN.rolloverAdded === 0);
+        const savedBefore = JSON.stringify(storage.state);
+        const key = storage.getActiveStorageKey();
+        const write = localStorage.setItem;
+        localStorage.setItem = function (name, value) {
+            if (name === key) throw new Error('Injected recovery write failure');
+            return write.call(this, name, value);
+        };
+        await assert.rejects(storage.commitBudgetRecovery('continue', {}, ready.stateToken), /Local persistence failed/);
+        localStorage.setItem = write;
+        check('F04.18: Recovery persistence failure restores the complete pre-commit state',
+            JSON.stringify(storage.state) === savedBefore && localStorage.getItem(key) === savedBefore);
+        const invalid = await storage.commitBudgetRecovery('review', { '2026-11': { JP: { baseBudget: -1 } } }, ready.stateToken);
+        check('F04.19: Invalid recovery inputs cannot finalize any month',
+            invalid.success === false && JSON.stringify(storage.state) === savedBefore);
+        const done = await storage.commitBudgetRecovery('continue', {}, ready.stateToken);
+        check('F04.20: Recovery seals all periods once and keeps wallets and ledger intact',
+            done.success && storage.state.closedMonths['2026-10'].JPRolloverAdded === 8500 &&
+            storage.state.closedMonths['2026-11'].JPRolloverAdded === 0 &&
+            JSON.stringify(storage.state.wallets) === JSON.stringify(JSON.parse(savedBefore).wallets) &&
+            JSON.stringify(storage.state.transactions) === JSON.stringify(JSON.parse(savedBefore).transactions));
+        const finalized = localStorage.getItem(key);
+        const duplicate = await storage.commitBudgetRecovery('continue', {}, ready.stateToken);
+        check('F04.21: Repeated recovery leaves the finalized revision and allowance untouched',
+            duplicate.code === 'ALREADY_FINALIZED' && localStorage.getItem(key) === finalized);
+    }
+
     // -------------------------------------------------------------------------
     // FINDING F05: Consistent Transaction Calendar Date Validation
     // -------------------------------------------------------------------------

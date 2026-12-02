@@ -19,15 +19,19 @@ All changes touching `js/wallet.js`, `js/storage.js`, `js/country-config.js`, or
 ## 3. Transfers vs. International Remittances
 - **Domestic Transfer (`type: 'transfer'`)**: Strictly same-currency wallet-to-wallet movement. Net regional balance and regional cash flow remain unchanged.
 - **International Remittance (`type: 'remittance'`)**: Strictly cross-currency movement (`sourceAmount` debited from source wallet, `destAmount` credited to destination wallet). Stored amounts reflect exact entered values (no synthetic FX guesswork). Must never be classified as ordinary earned income or category consumption expenditure.
+- `walletManager.getRegionalCashFlow(region, transactions)` reports ordinary income and spending, incoming and outgoing remittances, total inflows and outflows, and net cash flow separately. Callers supply the selected period's ledger. Totals use the recorded currency and amount of each leg and sum in the region's minor units. Each remittance stays a single ledger record.
 
 ## 4. Budgets, Rollover & Monthly Closing
 - Budgets are enabled/disabled per country independently (`state.budgets[region].enabled`).
-- Monthly rollover adjusts **spending limit allowance** (`rolloverCarryover`) only — it never alters actual wallet cash balances or base recurring budgets.
-- Opening a closing or budget-recovery preview (`getBudgetRecoveryPreview()`) must be strictly read-only and must never mutate state or `localStorage`.
-- Closing a month (`closeCurrentMonth()`, `executeBudgetRecoveryCommit()`):
+- Monthly rollover adjusts the **spending allowance** (`budgets[region].carryover`). Available budget equals the regular budget plus incoming carryover. Unused budget is the available amount less eligible monthly expenses, bounded at zero. The outgoing setting and the explicit recovery decision determine how much carries forward. Wallet balances and regular budget amounts are independent of rollover.
+- `getMonthlyClosingPreview(monthKey, nextBudgets)` provides the month, next month, and country projections. `getBudgetRecoveryPreview(option, customAdjustments)` provides chronological `unfinalizedMonths` and `monthsPreview` entries, each with a `monthKey` and `countries` keyed by country code. Both previews are read-only.
+- Each country projection includes `countryCode`, `currency`, `enabled`, `baseBudget`, `carryoverPrior`, `totalAvailable`, `spent`, `unused`, `rolloverEnabled`, `rolloverAdded`, `carryDecision`, and `provenance`. Manual closing adds `nextBaseBudget` and `nextTotalAvailable`. Recovery provides the new month and each country's regular budget, incoming carryover, and resulting allowance in `activeMonthSummary`.
+- Recovery preserves recorded settings for the tracked month. For missing periods, review requires explicit settings, Continue Previous authorizes reuse of known settings, and Start Fresh resets the new month's incoming carryover while preserving known historical amounts. Unavailable values are `null`, and `missingConfiguration` names the affected months and countries. Disabled countries require no budget decision and still retain actual spending.
+- The recovery UI consumes `success`, `canCommit`, `requiresBudgetDecision`, and `missingConfiguration`. It submits the confirmed option, adjustments, and preview `stateToken` to `commitBudgetRecovery()`. Finalization recomputes the projection inside the existing exclusive mutation coordinator and rejects a changed or already-finalized state.
+- Closing a month through `closeCurrentMonth()` or `commitBudgetRecovery()` follows these rules.
   - Reconstructs exact period-end wallet balances (`reconstructPeriodEndWallets(targetMonthKey)`) by rewinding transactions after `targetMonthKey`, leaving live wallets untouched.
   - Seals closed months against subsequent edits, additions, or deletions (`isMonthClosed(monthKey)`).
-  - Rejects duplicate closure of an already finalized month idempotently.
+  - Preserves sealed snapshots and the ledger on duplicate finalization. Failed local persistence rolls back the full change. A failed cloud write leaves a pending mutation for the existing synchronization flow.
 
 ## 5. Loan Tracker Isolation
 - Only explicit loan EMI transactions (`tx.isLoanPayment === true || tx.subType === 'loan_emi'`) may mutate `state.loanConfig` (`duesPaid`, `principalLeft`).
