@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { createMockSupabaseBackend } from '../fixtures/supabase-mock.js';
 import { createStandardState, todayIsoDate } from '../fixtures/state-factories.js';
-import { attachConsoleGuard, loginViaUI, measureLayoutGeometry, navigateToView } from '../fixtures/app-helpers.js';
+import { attachConsoleGuard, loginViaUI, measureLayoutGeometry, navigateToView, openTransactionForm } from '../fixtures/app-helpers.js';
 
 const VIEWPORTS = [
     { name: 'mobile-320', width: 320, height: 667 },
@@ -79,8 +79,22 @@ test.describe('Responsive Layouts and Modal Lifecycle Consistency', () => {
         const addCatBtn = page.locator('#btn-header-add-category, #btn-add-category').locator('visible=true').first();
         await addCatBtn.click();
         await expect(page.locator('#category-manage-modal')).toHaveClass(/active/);
-        await page.click('#category-manage-modal button:has-text("Cancel")');
+        expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden');
+        // Escape dismissal of Category Management modal MUST restore document.body.style.overflow
+        await page.keyboard.press('Escape');
         await expect(page.locator('#category-manage-modal')).not.toHaveClass(/active/);
+        expect(await page.evaluate(() => document.body.style.overflow)).toBe('');
+
+        // Closing Wizard Modal (on Reports view) -> Escape dismisses non-destructively without sealing month
+        await navigateToView(page, 'reports-view');
+        const closeMonthBtn = page.locator('#btn-open-closing-wizard');
+        await expect(closeMonthBtn).toBeVisible();
+        await closeMonthBtn.click();
+        await expect(page.locator('#closing-wizard-modal')).toHaveClass(/active/);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#closing-wizard-modal')).not.toHaveClass(/active/);
+        expect(await page.evaluate(() => document.body.style.overflow)).toBe('');
+        expect(Object.keys(backend.getCloudState()?.closedMonths || {})).toHaveLength(0);
 
         // 3. Wallets: Add Wallet Modal & Focus Overlay
         await navigateToView(page, 'wallets-view');
@@ -103,6 +117,142 @@ test.describe('Responsive Layouts and Modal Lifecycle Consistency', () => {
         await expect(page.locator('#transaction-detail-modal')).toHaveClass(/active/);
         await page.keyboard.press('Escape');
         await expect(page.locator('#transaction-detail-modal')).not.toHaveClass(/active/);
+        expect(await page.evaluate(() => document.body.style.overflow)).toBe('');
+
+        expect(guard.pageErrors).toEqual([]);
+    });
+
+    test('Task E: Budget Recovery and Log EMI dismiss safely on Escape while Conflict Resolution blocks Escape', async ({ context, page }) => {
+        const guard = attachConsoleGuard(page, { allowNetworkErrors: true, allowStatusCodes: [409] });
+        const now = new Date();
+        const prevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        const prevMonthKey = `${prevMonth.getFullYear()}-${String(prevMonth.getMonth() + 1).padStart(2, '0')}`;
+
+        const state = createStandardState({
+            currentMonthKey: prevMonthKey,
+            loanConfig: {
+                enabled: true,
+                country: 'IN',
+                currency: '₹',
+                walletId: 'SBI Savings',
+                principal: 500000,
+                monthlyPayment: 15000,
+                annualRate: 9.0,
+                tenureMonths: 36,
+                duesPaid: 2,
+                amountPaid: 30000,
+                principalPaid: 22500,
+                totalInterest: 7500
+            }
+        });
+        const backend = createMockSupabaseBackend({ initialCloudState: state });
+        await backend.install(context);
+
+        await loginViaUI(page, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
+
+        // Budget Recovery modal opens automatically for unfinalized prior month; Escape dismisses safely
+        const recoveryModal = page.locator('#budget-recovery-modal');
+        await expect(recoveryModal).toHaveClass(/active/);
+        await page.keyboard.press('Escape');
+        await expect(recoveryModal).not.toHaveClass(/active/);
+        await expect(page.locator('#budget-recovery-banner')).toBeVisible();
+        expect(await page.evaluate(() => document.body.style.overflow)).toBe('');
+
+        // Reconcile recovery cleanly so new transactions & Log EMI work, then open Log EMI on Home -> Escape dismisses non-destructively
+        await page.click('#budget-recovery-banner button');
+        await expect(recoveryModal).toHaveClass(/active/);
+        await page.click('#btn-confirm-recovery');
+        await expect(recoveryModal).not.toHaveClass(/active/);
+
+        await expect(page.locator('#log-emi-btn')).toBeVisible();
+        await page.click('#log-emi-btn');
+        await expect(page.locator('#log-emi-modal')).toHaveClass(/active/);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#log-emi-modal')).not.toHaveClass(/active/);
+        expect(backend.getCloudState().transactions).toHaveLength(0);
+
+        // Create genuine sync conflict via offline local mutation + concurrent remote cloud update -> Escape MUST keep conflict modal open
+        backend.offline = true;
+        await openTransactionForm(page, 'expense');
+        await page.selectOption('#tx-wallet', 'Salary Account');
+        await page.fill('#tx-amount', '950');
+        await page.fill('#tx-note', 'Offline Conflict Divergence');
+        await page.click('#tx-submit-btn');
+        await expect(page.locator('#recent-transactions-list')).toContainText('Offline Conflict Divergence');
+
+        backend.setCloudState('11111111-1111-4111-8111-111111111111', createStandardState({
+            revision: 8,
+            transactions: [
+                { id: 'tx-remote-divergence', type: 'expense', walletId: 'Cash', region: 'JP', currency: '¥', amount: 300, categoryId: 'jp-food', date: todayIsoDate(), note: 'Remote Concurrent Write', timestamp: Date.now() }
+            ]
+        }));
+        backend.offline = false;
+        await page.reload();
+
+        const conflictModal = page.locator('#conflict-resolution-modal');
+        await expect(conflictModal).toHaveClass(/active/, { timeout: 10000 });
+        await expect(conflictModal).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(conflictModal).toHaveClass(/active/);
+        await expect(conflictModal).toBeVisible();
+
+        expect(guard.pageErrors).toEqual([]);
+    });
+
+    test('Task L: Privacy-safe diagnostics preview and copy exclude PII, secrets, and financial payloads', async ({ context, page }) => {
+        const guard = attachConsoleGuard(page);
+        await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+        const secretNote = 'Secret Salary Bonus 999888';
+        const state = createStandardState({
+            transactions: [
+                { id: 'tx-diag-1', type: 'income', walletId: 'Salary Account', region: 'JP', currency: '¥', amount: 420000, categoryId: 'Salary', date: todayIsoDate(), note: secretNote, timestamp: Date.now() }
+            ]
+        });
+        const backend = createMockSupabaseBackend({
+            email: 'private.owner@example.test',
+            password: 'UltraSecretPassword!123',
+            initialCloudState: state
+        });
+        await backend.install(context);
+
+        await loginViaUI(page, 'private.owner@example.test', 'UltraSecretPassword!123', { expectDestination: 'app' });
+
+        // Inject synthetic sanitized diagnostic event carrying sensitive substrings to prove sanitization
+        await page.evaluate(() => {
+            window.appDiagnostics.record('sync.test', 'ERR_private.owner@example.test_eyJhbGciOiJIUzI1NiJ9.abc.def');
+        });
+
+        await navigateToView(page, 'settings-view');
+        await page.click('.settings-tab-btn[data-section="about"]');
+        await expect(page.locator('#settings-sec-about')).toBeVisible();
+
+        await page.click('#btn-toggle-diagnostics-preview');
+        await expect(page.locator('#diagnostics-preview-wrap')).toBeVisible();
+        const previewText = await page.locator('#diagnostics-preview-text').textContent();
+
+        // Allowlisted runtime diagnostics present
+        expect(previewText).toContain('environment: development');
+        expect(previewText).toContain('authStatus: signed_in');
+        expect(previewText).toContain('syncStatus:');
+        expect(previewText).toContain('schemaVersion:');
+        expect(previewText).toContain('redacted-email');
+        expect(previewText).toContain('redacted-jwt');
+
+        // Forbidden PII, tokens, keys, and financial records MUST NOT appear
+        expect(previewText).not.toContain('private.owner@example.test');
+        expect(previewText).not.toContain('UltraSecretPassword');
+        expect(previewText).not.toContain('Salary Account');
+        expect(previewText).not.toContain('420000');
+        expect(previewText).not.toContain(secretNote);
+        expect(previewText).not.toContain('sb_publishable_');
+        expect(previewText).not.toContain('eyJhbGci');
+
+        // Verify Copy Diagnostics writes identical sanitized output to clipboard
+        await page.click('#btn-copy-diagnostics');
+        const clipboardText = await page.evaluate(async () => navigator.clipboard.readText());
+        expect(clipboardText).toContain('environment: development');
+        expect(clipboardText).not.toContain('private.owner@example.test');
+        expect(clipboardText).not.toContain(secretNote);
 
         expect(guard.pageErrors).toEqual([]);
     });

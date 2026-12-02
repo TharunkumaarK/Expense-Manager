@@ -5,10 +5,13 @@ export const DEV_AUTH_STORAGE_KEY = `sb-${DEV_PROJECT_REF}-auth-token`;
 export const DEV_APP_STORAGE_PREFIX = 'em_connected_v2_dev';
 
 /**
- * Explicitly annotates a test linked to an open production backlog bug.
+ * Marks a narrowly isolated defect block ONLY after all test prerequisites have succeeded.
+ * Prerequisite failures before this helper are never masked as expected failures.
+ *
  * In routine QA (`RELEASE_GATE !== '1'`), registers Playwright expected failure (`test.fail`)
- * so unresolved defects stay visible as EXPECTED FAILURE without hiding real regressions.
- * In strict release gate mode (`RELEASE_GATE=1`), throws/fails normally so release cannot pass with open blockers.
+ * and attaches visible `[known-issue]` metadata before executing the targeted defect assertion.
+ * In strict release gate mode (`RELEASE_GATE === '1'`), skips `test.fail` so unresolved
+ * blockers fail the release gate strictly.
  */
 export function markKnownBug(test, testInfo, issueId, description) {
     testInfo.annotations.push({
@@ -19,4 +22,16 @@ export function markKnownBug(test, testInfo, issueId, description) {
     if (process.env.RELEASE_GATE !== '1') {
         test.fail(true, `${issueId}: ${description}`);
     }
+}
+
+/**
+ * Enforces structured two-phase execution for known production defects:
+ * 1) `prereqFn()` runs WITHOUT expected-failure exemption; any prerequisite breakage
+ *    causes an immediate unexpected regression failure.
+ * 2) Only once prerequisites pass is `markKnownBug()` applied around `defectFn()`.
+ */
+export async function runWithKnownDefect(test, testInfo, issueId, description, prereqFn, defectFn) {
+    await prereqFn();
+    markKnownBug(test, testInfo, issueId, description);
+    await defectFn();
 }

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { DEV_APP_STORAGE_PREFIX, markKnownBug } from '../fixtures/env.js';
+import { DEV_APP_STORAGE_PREFIX } from '../fixtures/env.js';
 import { createMockSupabaseBackend } from '../fixtures/supabase-mock.js';
 import { attachConsoleGuard, loginViaUI } from '../fixtures/app-helpers.js';
 
@@ -104,10 +104,8 @@ test.describe('Onboarding Wizard and Account Customization', () => {
         expect(guard.pageErrors).toEqual([]);
     });
 
-    test('@mobile PROD-003: clicking Add Account in Step 3 opens visible customization modal (no programmatic bypass)', async ({ context, page }, testInfo) => {
-        markKnownBug(test, testInfo, 'PROD-003', '#onboarding-add-account-modal remains visibility: hidden because openWalletModal() sets style.display="flex" without .active class');
-
-        const guard = attachConsoleGuard(page, { allowStatusCodes: [406] });
+    test('@mobile @cross-browser PROD-003: clicking Add Account in Step 3 opens visible customization modal with full lifecycle', async ({ context, page }) => {
+        const guard = attachConsoleGuard(page);
         const backend = createMockSupabaseBackend({
             email: 'prod003@example.test',
             password: 'Password123!',
@@ -128,9 +126,25 @@ test.describe('Onboarding Wizard and Account Customization', () => {
         await addBtn.click();
 
         const modal = page.locator('#onboarding-add-account-modal');
-        // Real browser assertion: computed visibility MUST be 'visible' and modal visibly rendered!
+        // Real browser assertions: computed visibility, opacity after transition, box geometry
+        await expect(modal).toBeVisible();
+        await expect(modal).toHaveClass(/active/);
+        await expect(modal).toHaveCSS('visibility', 'visible');
+        await expect(modal).toHaveCSS('opacity', '1');
+        const modalRect = await modal.evaluate(el => {
+            const rect = el.getBoundingClientRect();
+            return { width: rect.width, height: rect.height };
+        });
+        expect(modalRect.width).toBeGreaterThan(200);
+        expect(modalRect.height).toBeGreaterThan(200);
+
+        // Reject duplicate wallet name cleanly without closing modal
+        await page.fill('#onboarding-modal-account-name', 'Cash');
+        await page.click('#onboarding-add-modal-submit');
+        await expect(page.locator('#onboarding-modal-account-error')).toBeVisible();
         await expect(modal).toBeVisible();
 
+        // Create valid new wallet
         await page.fill('#onboarding-modal-account-name', 'Rakuten Bank');
         await page.selectOption('#onboarding-modal-account-type', 'bank');
         await page.locator('#onboarding-wallet-theme-picker .theme-picker-tile[data-theme-id="cyan-line"]').click();
@@ -139,19 +153,47 @@ test.describe('Onboarding Wizard and Account Customization', () => {
         await expect(modal).toBeHidden();
         await expect(page.locator('.onboarding-wallet-row[data-wallet-id="Rakuten Bank"]')).toBeVisible();
 
-        // Verify edit flow via real click on pencil button
+        // Set opening balance and verify it is preserved on rename + theme change
+        const rakutenBal = page.locator('.onboarding-balance-input[data-wallet-id="Rakuten Bank"]');
+        await rakutenBal.fill('85000');
+
+        // Edit flow via real click on pencil button -> cancel leaves draft untouched
+        await page.locator('.onboarding-wallet-edit-btn[data-wallet-id="Rakuten Bank"]').click();
+        await expect(modal).toBeVisible();
+        await page.fill('#onboarding-modal-account-name', 'Should Not Save');
+        await page.click('#onboarding-add-modal-cancel');
+        await expect(modal).toBeHidden();
+        await expect(page.locator('.onboarding-wallet-row[data-wallet-id="Rakuten Bank"]')).toBeVisible();
+
+        // Reopen edit and submit rename
         await page.locator('.onboarding-wallet-edit-btn[data-wallet-id="Rakuten Bank"]').click();
         await expect(modal).toBeVisible();
         await page.fill('#onboarding-modal-account-name', 'Rakuten Main');
+        await page.locator('#onboarding-wallet-theme-picker .theme-picker-tile').nth(1).click();
         await page.click('#onboarding-add-modal-submit');
         await expect(page.locator('.onboarding-wallet-row[data-wallet-id="Rakuten Main"]')).toBeVisible();
+        await expect(page.locator('.onboarding-balance-input[data-wallet-id="Rakuten Main"]')).toHaveValue('85000');
 
-        // Verify localStorage draft updated properly
+        // Reopen Add Account after submission/cancel -> clean reset form
+        await addBtn.click();
+        await expect(modal).toBeVisible();
+        await expect(page.locator('#onboarding-modal-mode')).toHaveValue('add');
+        await expect(page.locator('#onboarding-modal-account-name')).toHaveValue('Savings Account');
+        await page.keyboard.press('Escape');
+        await expect(modal).toBeHidden();
+
+        // Verify localStorage draft updated properly and survives reload
         const rawDraft = await page.evaluate((prefix) => {
-            const k = Object.keys(localStorage).find(key => key.startsWith(prefix) && !key.includes('_pending_sync') && !key.includes('_sync_meta') && !key.includes('_backup'));
-            return k ? JSON.parse(localStorage.getItem(k)) : null;
+            const k = `${prefix}_11111111-1111-4111-8111-111111111111`;
+            return localStorage.getItem(k) ? JSON.parse(localStorage.getItem(k)) : null;
         }, DEV_APP_STORAGE_PREFIX);
         expect(rawDraft?.wallets?.['Rakuten Main']).toBeTruthy();
+        expect(rawDraft?.wallets?.['Rakuten Main']?.balance).toBe(85000);
+
+        await page.reload();
+        await expect(page.locator('#onboarding-screen')).toBeVisible();
+        await expect(page.locator('.onboarding-wallet-row[data-wallet-id="Rakuten Main"]')).toBeVisible();
+        await expect(page.locator('.onboarding-balance-input[data-wallet-id="Rakuten Main"]')).toHaveValue('85000');
         expect(guard.pageErrors).toEqual([]);
     });
 });

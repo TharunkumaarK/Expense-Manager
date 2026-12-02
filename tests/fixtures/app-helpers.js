@@ -59,6 +59,8 @@ export async function navigateToView(page, viewId) {
     if (isDesktop && await desktopNavBtn.isVisible()) {
         // Click within the visible 64px collapsed icon rail so negative-margin overlap never intercepts
         await desktopNavBtn.click({ position: { x: 24, y: 18 } });
+        // Move pointer off the hover-expanded sidebar rail so it collapses cleanly
+        await page.mouse.move(700, 300);
     } else if (await mobileNavBtn.isVisible()) {
         await mobileNavBtn.click();
     } else if (await toggle.isVisible()) {

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { DEV_APP_STORAGE_PREFIX, markKnownBug } from '../fixtures/env.js';
+import { DEV_APP_STORAGE_PREFIX, runWithKnownDefect } from '../fixtures/env.js';
 import { createMockSupabaseBackend } from '../fixtures/supabase-mock.js';
 import { createStandardState, todayIsoDate } from '../fixtures/state-factories.js';
 import { attachConsoleGuard, loginViaUI, navigateToView, openTransactionForm, revealPrivacyValues } from '../fixtures/app-helpers.js';
@@ -118,8 +118,6 @@ test.describe('Cross-Device Synchronization (Independent Browser Contexts)', () 
     });
 
     test('PROD-002: stale clean phone without lastConfirmedCloudRevision metadata adopts newer cloud state without false conflict popup', async ({ browser }, testInfo) => {
-        markKnownBug(test, testInfo, 'PROD-002', 'Clean stale device with missing/lagging lastConfirmedCloudRevision triggers Case C/D false conflict popup when remote advances');
-
         const date = todayIsoDate();
         const rev5State = createStandardState({
             revision: 5,
@@ -132,20 +130,9 @@ test.describe('Cross-Device Synchronization (Independent Browser Contexts)', () 
         const contextPhone = await browser.newContext({ viewport: { width: 390, height: 844 } });
         await backend.install(contextPhone);
         const pagePhone = await contextPhone.newPage();
-        attachConsoleGuard(pagePhone);
+        const guard = attachConsoleGuard(pagePhone);
 
         try {
-            // 1. Phone signs in initially at rev 5
-            await loginViaUI(pagePhone, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
-
-            // 2. Simulate clean phone cache where confirmed revision metadata expired/cleared or lagged
-            // while local state remains clean cached rev 5 (no user mutation on phone),
-            // and another device committed rev 6 in the cloud.
-            await pagePhone.evaluate((prefix) => {
-                const confirmedKey = Object.keys(localStorage).find(k => k.startsWith(prefix) && k.includes('_sync_meta'));
-                if (confirmedKey) localStorage.removeItem(confirmedKey);
-            }, DEV_APP_STORAGE_PREFIX);
-
             const rev6State = createStandardState({
                 revision: 6,
                 transactions: [
@@ -153,13 +140,28 @@ test.describe('Cross-Device Synchronization (Independent Browser Contexts)', () 
                     ...rev5State.transactions
                 ]
             });
-            backend.setCloudState('11111111-1111-4111-8111-111111111111', rev6State);
 
-            // Re-open phone -> should seamlessly adopt rev 6 without showing false conflict modal
-            await pagePhone.reload();
-            await expect(pagePhone.locator('#app-content')).toBeVisible();
-            await expect(pagePhone.locator('#conflict-resolution-modal')).not.toHaveClass(/active/);
-            await expect(pagePhone.locator('#recent-transactions-list')).toContainText('PC Lunch Commit');
+            await runWithKnownDefect(
+                test,
+                testInfo,
+                'PROD-002',
+                'Clean stale device with missing/lagging lastConfirmedCloudRevision triggers Case C/D false conflict popup when remote advances',
+                async () => {
+                    await loginViaUI(pagePhone, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
+                    await pagePhone.evaluate((prefix) => {
+                        const confirmedKey = Object.keys(localStorage).find(k => k.startsWith(prefix) && k.includes('_sync_meta'));
+                        if (confirmedKey) localStorage.removeItem(confirmedKey);
+                    }, DEV_APP_STORAGE_PREFIX);
+                    backend.setCloudState('11111111-1111-4111-8111-111111111111', rev6State);
+                    await pagePhone.reload();
+                    await expect(pagePhone.locator('#app-content')).toBeVisible();
+                    expect(guard.pageErrors).toEqual([]);
+                },
+                async () => {
+                    await expect(pagePhone.locator('#conflict-resolution-modal')).not.toHaveClass(/active/);
+                    await expect(pagePhone.locator('#recent-transactions-list')).toContainText('PC Lunch Commit');
+                }
+            );
         } finally {
             await contextPhone.close();
         }

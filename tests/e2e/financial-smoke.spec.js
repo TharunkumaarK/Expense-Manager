@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { markKnownBug } from '../fixtures/env.js';
+import { runWithKnownDefect } from '../fixtures/env.js';
 import { createMockSupabaseBackend } from '../fixtures/supabase-mock.js';
 import { createStandardState } from '../fixtures/state-factories.js';
 import { attachConsoleGuard, loginViaUI, navigateToView, openTransactionForm, revealPrivacyValues } from '../fixtures/app-helpers.js';
@@ -94,38 +94,43 @@ test.describe('Daily Financial Usage Smoke Suite', () => {
     });
 
     test('PROD-004: dashboard monthly cash flow includes outgoing & incoming international remittances while keeping transfers neutral', async ({ context, page }, testInfo) => {
-        markKnownBug(test, testInfo, 'PROD-004', 'renderMonthlySummary() sums only income and expense, excluding outgoing/incoming remittance regional cash flow');
-
         const guard = attachConsoleGuard(page);
         const state = createStandardState();
         const backend = createMockSupabaseBackend({ initialCloudState: state });
         await backend.install(context);
 
-        await loginViaUI(page, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
-        await revealPrivacyValues(page);
+        await runWithKnownDefect(
+            test,
+            testInfo,
+            'PROD-004',
+            'renderMonthlySummary() sums only income and expense, excluding outgoing/incoming remittance regional cash flow',
+            async () => {
+                // Prerequisites: sign in, reveal privacy, record transfer & remittance without error
+                await loginViaUI(page, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
+                await revealPrivacyValues(page);
 
-        // Domestic transfer in Japan (¥10,000) -> neutral for cash flow
-        await openTransactionForm(page, 'transfer');
-        await page.selectOption('#tx-source', 'Salary Account');
-        await page.selectOption('#tx-dest', 'Cash');
-        await page.fill('#tx-amount', '10000');
-        await page.click('#tx-submit-btn');
+                await openTransactionForm(page, 'transfer');
+                await page.selectOption('#tx-source', 'Salary Account');
+                await page.selectOption('#tx-dest', 'Cash');
+                await page.fill('#tx-amount', '10000');
+                await page.click('#tx-submit-btn');
+                await expect(page.locator('#transaction-modal')).not.toHaveClass(/active/);
 
-        // International remittance JP -> IN (¥50,000 sent, ₹27,500 received)
-        await openTransactionForm(page, 'remittance');
-        await page.selectOption('#tx-source', 'Salary Account');
-        await page.selectOption('#tx-dest', 'Bank Account');
-        await page.fill('#tx-amount-jpy', '50000');
-        await page.fill('#tx-amount-inr', '27500');
-        await page.click('#tx-submit-btn');
-
-        const summary = page.locator('#monthly-financial-summary');
-        // Japan region must reflect ¥50,000 outflow (NOT ¥0!)
-        await expect(summary).toContainText('50,000');
-
-        // Switch Monthly Cash Flow pill to India (₹) -> must reflect ₹27,500 inflow!
-        await summary.locator('button.segment-btn', { hasText: 'India' }).click();
-        await expect(summary).toContainText('27,500');
-        expect(guard.pageErrors).toEqual([]);
+                await openTransactionForm(page, 'remittance');
+                await page.selectOption('#tx-source', 'Salary Account');
+                await page.selectOption('#tx-dest', 'Bank Account');
+                await page.fill('#tx-amount-jpy', '50000');
+                await page.fill('#tx-amount-inr', '27500');
+                await page.click('#tx-submit-btn');
+                await expect(page.locator('#transaction-modal')).not.toHaveClass(/active/);
+                expect(guard.pageErrors).toEqual([]);
+            },
+            async () => {
+                const summary = page.locator('#monthly-financial-summary');
+                await expect(summary).toContainText('50,000');
+                await summary.locator('button.segment-btn', { hasText: 'India' }).click();
+                await expect(summary).toContainText('27,500');
+            }
+        );
     });
 });

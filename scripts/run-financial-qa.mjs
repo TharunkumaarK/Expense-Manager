@@ -5,6 +5,7 @@ const root = resolve(import.meta.dirname, '..');
 
 const suites = [
     { name: 'Deployment & Build Security Gate', cmd: ['node', ['--test', 'scripts/test-deployment.mjs']] },
+    { name: 'Supabase Mock Fidelity Contract', cmd: ['node', ['--test', 'tests/unit/supabase-mock-contract.test.mjs']] },
     { name: 'Targeted Financial Integrity (F01-F06 + 11-step)', cmd: ['node', ['scratch/test_final_release_targeted_integrity.js']] },
     { name: 'Sync Concurrency & Note Fingerprinting', cmd: ['node', ['scratch/test_phase5_final_hotfix.js']] },
     { name: 'Wallet Balances & Operations', cmd: ['node', ['scratch/test_wallets_pass5.js']] },

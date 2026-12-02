@@ -44,6 +44,8 @@ class App {
         this.navigationEventsRegistered = false;
         this.activityThrottleTimer = null;
         this._isSubmitting = false;
+        this._modalFocusReturn = {};
+        this._lastSwState = null;
         this.dashboardChartRegion = 'JP'; // Pass 1: Dashboard Category Chart Active Region (JP or IN)
 
         // Phase 3: Transactions Continuous Ledger state
@@ -478,9 +480,15 @@ class App {
             });
         });
 
-        // Keyboard shortcuts (Escape key dismisses mobile drawer, fab menu, focus overlay and modals)
+        // Keyboard shortcuts (Escape key dismisses mobile drawer, fab menu, focus overlay and safe modals)
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
+                // Blocking conflict modal requires explicit user choice; never dismiss silently on Escape
+                const conflictModal = document.getElementById('conflict-resolution-modal');
+                if (conflictModal && conflictModal.classList.contains('active')) {
+                    e.preventDefault();
+                    return;
+                }
                 if (sidebar && sidebar.classList.contains('mobile-open')) {
                     this.closeMobileSidebar();
                     document.querySelector('.mobile-menu-toggle')?.focus();
@@ -496,9 +504,29 @@ class App {
                     this.closeTransactionDetail();
                     return;
                 }
+                const categoryManageModal = document.getElementById('category-manage-modal');
+                if (categoryManageModal && categoryManageModal.classList.contains('active')) {
+                    this.closeCategoryManageModal();
+                    return;
+                }
                 const overallBudgetModal = document.getElementById('overall-budget-modal');
                 if (overallBudgetModal && overallBudgetModal.classList.contains('active')) {
                     this.closeOverallBudgetModal();
+                    return;
+                }
+                const closingWizardModal = document.getElementById('closing-wizard-modal');
+                if (closingWizardModal && closingWizardModal.classList.contains('active')) {
+                    this.closeClosingWizard();
+                    return;
+                }
+                const budgetRecoveryModal = document.getElementById('budget-recovery-modal');
+                if (budgetRecoveryModal && budgetRecoveryModal.classList.contains('active')) {
+                    this.closeBudgetRecoveryModal();
+                    return;
+                }
+                const logEmiModal = document.getElementById('log-emi-modal');
+                if (logEmiModal && logEmiModal.classList.contains('active')) {
+                    this.closeModal('log-emi-modal');
                     return;
                 }
                 const menu = document.getElementById('sidebar-account-menu');
@@ -522,7 +550,7 @@ class App {
                     this.closeFocusOverlay();
                     return;
                 }
-                const openModals = ['add-wallet-modal', 'edit-wallet-modal', 'transaction-modal', 'tx-action-selector-modal', 'quick-edit-modal', 'color-picker-modal', 'pdf-modal', 'category-manage-modal'].filter(mId => {
+                const openModals = ['add-wallet-modal', 'edit-wallet-modal', 'transaction-modal', 'quick-edit-modal', 'color-picker-modal', 'pdf-modal'].filter(mId => {
                     const el = document.getElementById(mId);
                     return el?.classList.contains('active');
                 });
@@ -1983,12 +2011,61 @@ class App {
         }
     }
 
+    _captureModalOpener(id) {
+        if (typeof document === 'undefined' || !id) return;
+        const modal = document.getElementById(id);
+        const activeEl = document.activeElement;
+        if (activeEl && activeEl !== document.body && (!modal || !modal.contains(activeEl))) {
+            this._modalFocusReturn[id] = activeEl;
+        }
+    }
+
+    _restoreModalFocus(id) {
+        if (!id || !this._modalFocusReturn) return;
+        const opener = this._modalFocusReturn[id];
+        delete this._modalFocusReturn[id];
+        if (opener && opener.isConnected && typeof opener.focus === 'function') {
+            try {
+                opener.focus({ preventScroll: true });
+            } catch (_) {
+                opener.focus();
+            }
+        }
+    }
+
+    _syncBodyScrollLock() {
+        if (typeof document === 'undefined' || !document.body?.style) return;
+        const overlay = document.getElementById('focus-overlay');
+        const overlayOpen = Boolean(overlay && overlay.classList.contains('active') && overlay.style.display !== 'none');
+        const lockIds = [
+            'transaction-detail-modal',
+            'overall-budget-modal',
+            'category-manage-modal',
+            'closing-wizard-modal',
+            'budget-recovery-modal',
+            'log-emi-modal',
+            'conflict-resolution-modal'
+        ];
+        const modalOpen = lockIds.some(mId => {
+            const el = document.getElementById(mId);
+            return Boolean(el && el.classList.contains('active'));
+        });
+        document.body.style.overflow = (overlayOpen || modalOpen) ? 'hidden' : '';
+    }
+
     closeModal(id) {
         const el = document.getElementById(id);
-        if (el) el.classList.remove('active');
+        if (el) {
+            el.classList.remove('active');
+            if (id === 'conflict-resolution-modal') {
+                el.style.display = 'none';
+            }
+        }
         if (id === 'transaction-modal') {
             this._txModalSource = null;
         }
+        this._syncBodyScrollLock();
+        this._restoreModalFocus(id);
     }
 
     openQuickEditModal(type, id, region = null) {
@@ -4753,7 +4830,7 @@ class App {
             }
         }, 200);
 
-        document.body.style.overflow = '';
+        this._syncBodyScrollLock();
     }
 
     openAddTxForWallet(walletId) {
@@ -5615,7 +5692,11 @@ class App {
         }
 
         const modal = document.getElementById('log-emi-modal');
-        if (modal) modal.classList.add('active');
+        if (modal) {
+            this._captureModalOpener('log-emi-modal');
+            modal.classList.add('active');
+            this._syncBodyScrollLock();
+        }
         if (window.lucide && lucide.createIcons) lucide.createIcons();
     }
 
@@ -6926,6 +7007,7 @@ class App {
         const idVal = document.getElementById('tx-detail-id-val');
 
         if (!modal) return;
+        this._captureModalOpener('transaction-detail-modal');
 
         // Populate metadata
         if (badge) {
@@ -7017,9 +7099,8 @@ class App {
     closeTransactionDetail() {
         const modal = document.getElementById('transaction-detail-modal');
         if (modal) modal.classList.remove('active');
-        if (typeof document !== 'undefined' && document.body && document.body.style) {
-            document.body.style.overflow = '';
-        }
+        this._syncBodyScrollLock();
+        this._restoreModalFocus('transaction-detail-modal');
         this.currentDetailTxId = null;
     }
 
@@ -8887,7 +8968,9 @@ class App {
 
         const modal = document.getElementById('closing-wizard-modal');
         if (modal) {
+            this._captureModalOpener('closing-wizard-modal');
             modal.classList.add('active');
+            this._syncBodyScrollLock();
             this.setClosingStep(1);
         }
     }
@@ -8915,6 +8998,7 @@ class App {
     openBudgetRecoveryModal() {
         const modal = document.getElementById('budget-recovery-modal');
         if (!modal) return;
+        this._captureModalOpener('budget-recovery-modal');
         if (!this.budgetRecoveryState.preview) {
             this.budgetRecoveryState.preview = storage.getBudgetRecoveryPreview(
                 this.budgetRecoveryState.option,
@@ -8923,6 +9007,7 @@ class App {
         }
         this.renderBudgetRecoveryModal();
         modal.classList.add('active');
+        this._syncBodyScrollLock();
         if (window.lucide && typeof window.lucide.createIcons === 'function') {
             lucide.createIcons();
         }
@@ -8933,6 +9018,8 @@ class App {
         if (modal) {
             modal.classList.remove('active');
         }
+        this._syncBodyScrollLock();
+        this._restoreModalFocus('budget-recovery-modal');
         this.updateBudgetRecoveryBanner();
     }
 
@@ -9216,6 +9303,8 @@ class App {
         if (modal) {
             modal.classList.remove('active');
         }
+        this._syncBodyScrollLock();
+        this._restoreModalFocus('closing-wizard-modal');
     }
 
     setClosingStep(step) {
@@ -9778,10 +9867,11 @@ class App {
         const modal = document.getElementById('overall-budget-modal');
         if (!modal) return;
 
+        this._captureModalOpener('overall-budget-modal');
         this.setOverallBudgetRegion(targetRegion, false);
 
         modal.classList.add('active');
-        document.body.style.overflow = 'hidden';
+        this._syncBodyScrollLock();
         if (window.lucide && typeof window.lucide.createIcons === 'function') {
             lucide.createIcons();
         }
@@ -9937,7 +10027,8 @@ class App {
         if (modal) {
             modal.classList.remove('active');
         }
-        document.body.style.overflow = '';
+        this._syncBodyScrollLock();
+        this._restoreModalFocus('overall-budget-modal');
     }
 
     // =========================================================================
@@ -10066,14 +10157,18 @@ class App {
         this.selectCategoryIcon(this.selectedCatIcon);
 
         const modal = document.getElementById('category-manage-modal');
-        if (modal) modal.classList.add('active');
-        document.body.style.overflow = 'hidden';
+        if (modal) {
+            this._captureModalOpener('category-manage-modal');
+            modal.classList.add('active');
+        }
+        this._syncBodyScrollLock();
     }
 
     closeCategoryManageModal() {
         const modal = document.getElementById('category-manage-modal');
         if (modal) modal.classList.remove('active');
-        document.body.style.overflow = '';
+        this._syncBodyScrollLock();
+        this._restoreModalFocus('category-manage-modal');
     }
 
     renderCategoryIconPicker() {
@@ -10304,6 +10399,176 @@ class App {
             }
             this.updateExpenseCategories();
         }
+    }
+
+    // =========================================================================
+    // PRIVACY-SAFE DIAGNOSTICS (Settings -> About)
+    // =========================================================================
+
+    async _resolveServiceWorkerDiagnosticState() {
+        if (typeof navigator === 'undefined' || !navigator.serviceWorker) {
+            return 'unavailable';
+        }
+        try {
+            if (navigator.serviceWorker.controller?.state) {
+                this._lastSwState = navigator.serviceWorker.controller.state;
+                return this._lastSwState;
+            }
+            if (typeof navigator.serviceWorker.getRegistration === 'function') {
+                const reg = await navigator.serviceWorker.getRegistration();
+                if (!reg) {
+                    this._lastSwState = 'unregistered';
+                    return 'unregistered';
+                }
+                const swState = reg.active?.state || reg.waiting?.state || reg.installing?.state || 'registered';
+                this._lastSwState = swState;
+                return swState;
+            }
+        } catch (_) {
+            return 'unavailable';
+        }
+        return this._lastSwState || 'unregistered';
+    }
+
+    buildDiagnosticsReport(swStateOverride = null) {
+        const sanitize = (val) => {
+            if (typeof window !== 'undefined' && window.appDiagnostics && typeof window.appDiagnostics.sanitizeCode === 'function') {
+                return window.appDiagnostics.sanitizeCode(String(val));
+            }
+            return String(val)
+                .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
+                .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[redacted-uuid]')
+                .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted-jwt]')
+                .replace(/(sb_(?:publishable|secret)_[A-Za-z0-9_-]+|service_role)/gi, '[redacted-key]')
+                .replace(/(access_token|refresh_token|password)=[^&\s]+/gi, '$1=[redacted]');
+        };
+
+        const env = (typeof window !== 'undefined' && window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.environment)
+            ? sanitize(window.SUPABASE_CONFIG.environment)
+            : 'unavailable';
+        const viewport = (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && Number.isFinite(window.innerHeight))
+            ? `${window.innerWidth}x${window.innerHeight}`
+            : 'unavailable';
+        const connectivity = (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean')
+            ? (navigator.onLine ? 'online' : 'offline')
+            : 'unavailable';
+        const swState = swStateOverride
+            || (typeof navigator !== 'undefined' && navigator.serviceWorker
+                ? (navigator.serviceWorker.controller?.state || this._lastSwState || 'unregistered')
+                : 'unavailable');
+
+        const authStatus = (typeof supabaseClient !== 'undefined')
+            ? (supabaseClient.session?.user ? 'signed_in' : 'signed_out')
+            : 'unavailable';
+
+        let syncStatus = 'unavailable';
+        let syncPending = 'unavailable';
+        let lastConfirmedSyncAt = 'unavailable';
+        let schemaVersion = 'unavailable';
+        if (typeof storage !== 'undefined') {
+            schemaVersion = (storage.state && Number.isFinite(Number(storage.state.schemaVersion)))
+                ? String(Number(storage.state.schemaVersion))
+                : 'unavailable';
+            if (typeof storage.getSyncPresentation === 'function') {
+                const pres = storage.getSyncPresentation();
+                syncStatus = sanitize(pres?.status || 'unavailable');
+                syncPending = typeof pres?.pending === 'boolean' ? String(pres.pending) : 'unavailable';
+                lastConfirmedSyncAt = pres?.lastConfirmedAt ? String(pres.lastConfirmedAt) : 'never';
+            }
+        }
+
+        const onboardingState = (typeof onboardingController !== 'undefined')
+            ? (onboardingController.isActive ? 'active' : 'inactive')
+            : 'unavailable';
+        const activeView = this.currentView ? sanitize(this.currentView) : 'unavailable';
+        const appVersionEl = typeof document !== 'undefined'
+            ? document.querySelector('#settings-sec-about .settings-control-wrap > div:nth-child(2)')
+            : null;
+        const appVersion = appVersionEl?.textContent?.trim()
+            ? sanitize(appVersionEl.textContent.trim().replace(/\s+/g, ' '))
+            : 'unavailable';
+
+        const events = (typeof window !== 'undefined' && window.appDiagnostics && typeof window.appDiagnostics.getEvents === 'function')
+            ? window.appDiagnostics.getEvents()
+            : [];
+
+        const lines = [
+            'Expense Manager Privacy-Safe Diagnostics',
+            `generatedAt: ${new Date().toISOString()}`,
+            `appVersion: ${appVersion}`,
+            `environment: ${env}`,
+            `viewport: ${viewport}`,
+            `connectivity: ${connectivity}`,
+            `serviceWorker: ${sanitize(swState)}`,
+            `authStatus: ${authStatus}`,
+            `onboardingState: ${onboardingState}`,
+            `activeView: ${activeView}`,
+            `schemaVersion: ${schemaVersion}`,
+            `syncStatus: ${syncStatus}`,
+            `syncPending: ${syncPending}`,
+            `lastConfirmedSyncAt: ${lastConfirmedSyncAt}`,
+            `recentErrorCodes: ${events.length === 0 ? 'none' : ''}`
+        ];
+        if (events.length > 0) {
+            for (const ev of events) {
+                lines.push(`- ${ev.at || 'unavailable'} [${sanitize(ev.source || 'app')}] ${sanitize(ev.code || 'UNKNOWN_ERROR')}`);
+            }
+        }
+
+        return lines.join('\n')
+            .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
+            .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[redacted-uuid]')
+            .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted-jwt]')
+            .replace(/(sb_(?:publishable|secret)_[A-Za-z0-9_-]+|service_role)/gi, '[redacted-key]')
+            .replace(/(access_token|refresh_token|password)=[^&\s]+/gi, '$1=[redacted]');
+    }
+
+    async toggleDiagnosticsPreview() {
+        const wrap = document.getElementById('diagnostics-preview-wrap');
+        const pre = document.getElementById('diagnostics-preview-text');
+        const btn = document.getElementById('btn-toggle-diagnostics-preview');
+        if (!wrap || !pre) return;
+
+        const isHidden = wrap.style.display === 'none' || !wrap.style.display;
+        if (isHidden) {
+            const swState = await this._resolveServiceWorkerDiagnosticState();
+            pre.textContent = this.buildDiagnosticsReport(swState);
+            wrap.style.display = 'block';
+            if (btn) btn.setAttribute('aria-expanded', 'true');
+        } else {
+            wrap.style.display = 'none';
+            if (btn) btn.setAttribute('aria-expanded', 'false');
+        }
+    }
+
+    async copyDiagnosticsReport() {
+        const swState = await this._resolveServiceWorkerDiagnosticState();
+        const report = this.buildDiagnosticsReport(swState);
+        const wrap = document.getElementById('diagnostics-preview-wrap');
+        const pre = document.getElementById('diagnostics-preview-text');
+        if (pre) pre.textContent = report;
+
+        let copied = false;
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            try {
+                await navigator.clipboard.writeText(report);
+                copied = true;
+            } catch (_) {
+                copied = false;
+            }
+        }
+
+        if (copied) {
+            if (typeof this.showToast === 'function') {
+                this.showToast('Privacy-safe diagnostics copied to clipboard.', 'success');
+            }
+        } else {
+            if (wrap) wrap.style.display = 'block';
+            if (typeof this.showToast === 'function') {
+                this.showToast('Clipboard unavailable — diagnostics preview opened below.', 'info');
+            }
+        }
+        return report;
     }
 }
 const app = new App();

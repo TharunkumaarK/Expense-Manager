@@ -17,17 +17,23 @@ Expense Manager separates automated verification into three distinct layers so f
 
 ### Layer C — Existing Financial Engine & Build Verification (`scripts/test-deployment.mjs`, `scratch/test_*.js`, `scratch/test_*.py`)
 - **Deployment Gate (`npm run test:deployment`)**: 16 tests verifying context separation (`prod` vs `dev`), fail-closed config validation, reproducible builds, CSP headers, and Service Worker precaching.
-- **Core Financial & Integrity Suites** (integrated into `npm run qa:financial`):
+- **Core Financial, Mock Contract & Integrity Suites** (integrated into `npm run qa:financial`):
+  - `tests/unit/supabase-mock-contract.test.mjs` (verifies PostgREST PATCH 0-row `200 []`, absent `revision` non-coercion, JWT user isolation, refresh token binding, and resend routes)
   - `scratch/test_final_release_targeted_integrity.js` (101 assertions: F01–F06, 11-step ledger lifecycle)
   - `scratch/test_phase5_final_hotfix.js` (203 assertions: sync concurrency, note fingerprint, queue drain)
   - `scratch/test_budgets_pass4.js`, `scratch/test_wallets_pass5.js`, `scratch/test_wallet_rename_cascading.js`
   - `scratch/test_loan_tracker_logging.js`, `scratch/test_loan_configurable_percentage.js`, `scratch/test_loan_deletion_and_tenure.js`, `scratch/test_loan_region_settings.js`
   - `scratch/test_phase1_final_corrections.js`, `scratch/test_ux_simplification_phase1.js`
   - `scratch/test_phase5_financial_engine.py` (static architecture checks; CDP part skips cleanly when `/opt/google/chrome/google-chrome` is absent)
-- **Known Broken / Legacy Scratch Scripts** (excluded from routine `qa`, preserved in `scratch/`):
-  - `scratch/test_edge_cases.js` (hangs/times out on HEAD)
-  - `scratch/test_phase2_hotfix.js`, `scratch/test_phase2_usability.js`, `scratch/test_phase5_release_candidate_suite.js` (fail on HEAD `046ef8d` due to drift or missing `path` import / fixture path)
-  - Legacy Python scripts referencing hardcoded local paths (`/home/tharunkumaark/Downloads/...`, `/tmp/production_export.json`) or `/usr/bin/google-chrome` (broken symlink in container).
+- **Legacy Scratch Script Triage (Task J Audit):**
+
+| Script | Observation on Phase 2A `test` HEAD | Root Cause | Disposition |
+|---|---|---|---|
+| `scratch/test_edge_cases.js` | Passes all 6 financial assertions, then process hangs | `StorageManager.initSyncChannel()` opens a Node `BroadcastChannel` keeping the event loop open without `process.exit(0)` | Covered in `test_final_release_targeted_integrity.js`; left untouched for historical audit |
+| `scratch/test_phase2_hotfix.js` | Fails (`ReferenceError: FinancialPrintReport is not defined`) | Harness loads `js/app.js` without `js/print-report.js` added in later Phase 4/5 print work | Obsolete harness; superseded by `qa:financial` + E2E specs |
+| `scratch/test_phase2_usability.js` | Fails assertion `1.4: Explains same-currency transfers should not be recorded as income` | Legacy onboarding/copy expectation later simplified | Superseded by `test_phase1_final_corrections.js` & `test_ux_simplification_phase1.js` |
+| `scratch/test_phase5_release_candidate_suite.js` | Fails (`ReferenceError: path is not defined`) & expects `/tmp/ExpenseManager_Production_Export_2026-11-16.json` | Missing `path` import + hardcoded personal temp export fixture | Never import personal `/tmp` exports; superseded by `test_final_release_targeted_integrity.js` |
+| Legacy `.py` CDP scripts (`test_mobile_qa.py`, etc.) | Hardcode local Chrome paths (`/usr/bin/google-chrome`, `/opt/google/chrome/...`) or Downloads exports | One-off container-local manual audit scripts | Superseded by Playwright `tests/e2e/responsive-modals.spec.js` & `tests/e2e/closing-recovery.spec.js` |
 
 ## 2. Owner Commands
 
@@ -47,18 +53,22 @@ npm run test:e2e:report
 # Financial integrity & deployment gate suite only
 npm run qa:financial
 
-# Opt-in live dev Supabase integration tests (requires EM_DEV_TEST_EMAIL / EM_DEV_TEST_PASSWORD)
+# Opt-in live dev Supabase integration tests (exits 0 with BLOCKED summary without creds unless REQUIRE_LIVE_INTEGRATION=1)
 npm run test:integration
 
-# Full deterministic release gate (forbids EXPECTED FAILURE annotations; fails while any PROD blocker remains)
+# Strict live dev integration check (fails non-zero if credentials are missing)
+REQUIRE_LIVE_INTEGRATION=1 npm run test:integration
+
+# Full deterministic release gate (forbids EXPECTED FAILURE, skipped tests, and .only; fails while any PROD blocker remains)
 npm run qa:release
 ```
 
-## 3. Handling Confirmed Production Bugs (`PROD-XXX`)
+## 3. Handling Confirmed Production Bugs (`PROD-XXX`) & Prerequisite Isolation
 
-Tests reproducing confirmed unresolved bugs use Playwright's `markKnownBug(testInfo, 'PROD-XXX', ...)` helper:
-- In routine mode (`npm run qa` / `npm run test:e2e`): Playwright executes the real browser steps with `test.fail(...)`, annotating the report visibly with `[known-issue] PROD-XXX`. If the underlying bug suddenly starts passing unexpectedly, Playwright flags an unexpected pass so the annotation is removed; if another assertion regresses before/outside the bug, it still fails CI.
-- In strict release gate mode (`RELEASE_GATE=1`, used by `npm run qa:release`): `markKnownBug` does **not** invoke `test.fail()`, so **every unresolved release-blocking defect fails the release gate**.
+Tests reproducing confirmed unresolved bugs use Playwright's `runWithKnownDefect(test, testInfo, 'PROD-XXX', ...)` or `markKnownBug(test, testInfo, 'PROD-XXX', ...)` in `tests/fixtures/env.js`:
+- `runWithKnownDefect()` executes shared setup/prerequisites **before** calling `markKnownBug()`, ensuring login, setup, or data corruption failures still fail CI immediately rather than being masked as expected failures.
+- In routine mode (`npm run qa` / `npm run test:e2e`, CI job `Development QA`): Playwright executes with `test.fail(...)`, annotating the report visibly with `[known-issue] PROD-XXX`.
+- In strict release gate mode (`RELEASE_GATE=1`, CI job `Production Release Gate` for PRs targeting `main`, and local `npm run qa:release`): `markKnownBug` is disabled and `scripts/run-qa-release.mjs` parses `test-results/results.json` to reject any expected failure (`expectedStatus === 'failed'`), skipped test, or failure. Note: inside this container environment Chromium runs cleanly while Firefox (`seccomp clone ENOSYS`) and WebKit (missing root system libs) run in CI `ubuntu-latest`.
 
 ## 4. Troubleshooting
 

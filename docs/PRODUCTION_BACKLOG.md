@@ -6,11 +6,13 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 
 ### PROD-001 — Authentication and email confirmation
 - **Priority:** P0
-- **Status:** Confirmed - Open (Live email delivery partially manual; resend/confirmation UX incomplete)
-- **Affected Modules:** `js/supabaseClient.js`, `index.html` (`#auth-screen`, `#reset-password-screen`)
-- **Risk:** New users may get stuck without clear confirmation status, resend action, expired-link recovery, or clear distinction between bad password vs unconfirmed email. Currently `handleLogin()` attempts `signInWithPassword` then falls back transparently to `signUp` with no dedicated resend confirmation button.
-- **Verification Status:** Deterministic browser coverage (`tests/e2e/auth.spec.js`) verifies form validation, login, bad credentials, signup confirmation banner, password recovery screen, logout, unauthorized gating, and session restore via controlled auth responses. Live dev-Supabase signup confirmation & SMTP delivery remain an opt-in integration / manual release check.
-- **Acceptance Criteria:** Explicit signup/confirmation UI states, resend confirmation workflow with rate-limit handling, clear error differentiation (wrong password vs existing unconfirmed account vs expired recovery link), verified end-to-end against real Supabase email flow.
+- **Status:** In Progress — App UX Hardened in Phase 2A (Awaiting Live SMTP / Dev Verification)
+- **Affected Modules:** `js/supabaseClient.js`, `index.html` (`#auth-screen`, `#reset-password-screen`, `#sync-error-screen`), `css/style.css`
+- **Resolution Summary (Phase 2A):**
+  - Replaced silent `signInWithPassword` -> `signUp` fallback with explicit **Sign In** / **Create Account** tabs (`#auth-mode-signin`, `#auth-mode-signup`) so wrong passwords in Sign In mode never silently call `signUp`.
+  - Added dedicated confirmation-pending panel (`#auth-confirmation-pending`), inline unconfirmed-login resend CTA (`#auth-resend-inline`), `supabase.auth.resend({ type: 'signup', email })` with 60-second cooldown, HTTP 429 rate-limit feedback, and network recovery.
+  - Separated email confirmation callback fragments from password recovery (`type=recovery`), added `isInitialized` duplicate-listener guard, structured auth error-code classification, and fixed `#sync-error-signout-btn` (`supabaseClient.handleLogout()`).
+- **Remaining Gap:** Real email delivery / SMTP rate limits and clicking live confirmation links must still be verified by the owner against dev Supabase / Netlify preview deployment.
 
 ### PROD-002 — False cross-device synchronization conflicts
 - **Priority:** P0
@@ -22,12 +24,10 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 
 ### PROD-003 — Onboarding account customization modal is invisible
 - **Priority:** P0
-- **Status:** Confirmed - Open (Reproduced in Phase 1 Playwright test as expected failure)
-- **Affected Modules:** `js/onboarding.js` (`openWalletModal`, `closeModal`), `css/style.css` (`.modal-overlay`, `.onboarding-modal-overlay`), `index.html` (`#onboarding-add-account-modal`)
-- **Root Cause:** `js/onboarding.js:911` sets `modal.style.display = 'flex'` without adding `.active`. `.modal-overlay` in `css/style.css:1794` applies `visibility: hidden`, and `.onboarding-modal-overlay` (`css/style.css:12375`) overrides `opacity` and `pointer-events` but not `visibility`.
-- **Risk:** Users cannot add, rename, or customize accounts during onboarding Step 3 without browser console workarounds.
-- **Verification Status:** Reproduced via real clicks on Step 3 "Add Account" and account edit buttons in `tests/e2e/onboarding.spec.js` (annotated `PROD-003` expected failure in standard `qa` mode; fails strictly in `RELEASE_GATE=1`).
-- **Acceptance Criteria:** Clicking "Add Account" or Edit/row info opens `#onboarding-add-account-modal` with `visibility === 'visible'`, interactive name/type/theme controls, save/cancel/Esc dismissal, and full persistence to `draft.wallets`.
+- **Status:** Fixed in Phase 2A (`tests/e2e/onboarding.spec.js` verified without known-bug exemption)
+- **Affected Modules:** `js/onboarding.js` (`openWalletModal`, `hide`), `css/style.css` (`.modal-overlay`, `.onboarding-modal-overlay`), `index.html` (`#onboarding-add-account-modal`)
+- **Root Cause:** `js/onboarding.js` previously set `modal.style.display = 'flex'` without `.active`, while `.onboarding-modal-overlay` in `css/style.css` omitted `visibility: visible`.
+- **Resolution Summary (Phase 2A):** Removed stale `.onboarding-modal-overlay` `!important` overrides, toggled `.active` alongside `display: flex`, tracked active close callback cleanly across re-renders, added duplicate/empty validation + balance preservation during rename/edit + Escape/backdrop/Cancel/reopen lifecycle + body scroll lock cleanup, and removed expected-failure annotation from `tests/e2e/onboarding.spec.js`.
 
 ### PROD-004 — Regional remittance cash-flow accounting
 - **Priority:** P1
@@ -65,12 +65,9 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 
 ### PROD-008 — Unnecessary HTTP 406 for new users
 - **Priority:** P3
-- **Status:** Confirmed - Open (Reproduced in Phase 1 Playwright test)
-- **Affected Modules:** `js/storage.js` (`syncFromSupabase` line 1882, plus `.single()` calls at lines 769, 2222, 2356)
-- **Root Cause:** `supabaseClient.client.from('app_state').select('state, updated_at').eq('user_id', userId).single()` sends `Accept: application/vnd.pgrst.object+json`, causing PostgREST HTTP `406` (`PGRST116`) when a brand-new user has 0 rows in `app_state`.
-- **Risk:** Console/network noise on every first sign-in for genuine new users.
-- **Verification Status:** Deterministic browser network test confirms `.single()` header/request pattern and handling of HTTP 406 `PGRST116`.
-- **Acceptance Criteria:** Initial optional fetch uses `.maybeSingle()`, eliminating HTTP 406 for 0-row accounts while strictly separating missing-row (`data === null`) from server/RLS errors without relaxing RLS policies.
+- **Status:** Fixed in Phase 2A (`tests/e2e/auth.spec.js` verified without known-bug exemption)
+- **Affected Modules:** `js/storage.js` (all `app_state` single-row queries including `syncFromSupabase`)
+- **Resolution Summary (Phase 2A):** Replaced `.single()` with `.maybeSingle()` on `app_state` queries and explicitly separated PostgREST/Supabase errors (`if (error)` -> fail closed `SYNC_FAILED` / error propagation) from legitimate zero-row results (`data === null`). Verified via real browser assertions checking array `Accept` headers and zero HTTP 406 responses.
 
 ### PROD-009 — Monthly closing and budget recovery responsiveness
 - **Priority:** P1

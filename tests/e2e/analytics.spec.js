@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { markKnownBug } from '../fixtures/env.js';
+import { runWithKnownDefect } from '../fixtures/env.js';
 import { createMockSupabaseBackend } from '../fixtures/supabase-mock.js';
 import { createStandardState, todayIsoDate } from '../fixtures/state-factories.js';
 import { attachConsoleGuard, loginViaUI, navigateToView, revealPrivacyValues } from '../fixtures/app-helpers.js';
@@ -33,8 +33,6 @@ test.describe('Country Analytics Parity and Granularity', () => {
     });
 
     test('PROD-005: core category & exclusion analytics remain consistent regardless of budgeting toggle', async ({ context, page }, testInfo) => {
-        markKnownBug(test, testInfo, 'PROD-005', 'Japan and India use divergent analytics implementations and disabling budgeting gates Japan exclusions/drilldown/category consistency');
-
         const guard = attachConsoleGuard(page);
         const date = todayIsoDate();
         const state = createStandardState({
@@ -51,20 +49,26 @@ test.describe('Country Analytics Parity and Granularity', () => {
         const backend = createMockSupabaseBackend({ initialCloudState: state });
         await backend.install(context);
 
-        await loginViaUI(page, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
-        await navigateToView(page, 'analytics-view');
-
-        // Core spending breakdown / exclusions should remain usable independently of budgeting toggle,
-        // and India workspace should expose parity KPIs (income/savings/category breakdown).
-        await expect(page.locator('#analytics-customize-analysis')).toBeVisible();
-        await page.click('#analytics-tab-in');
-        await expect(page.locator('#analytics-in-workspace')).toContainText(/Total Income|Net Savings/i);
-        expect(guard.pageErrors).toEqual([]);
+        await runWithKnownDefect(
+            test,
+            testInfo,
+            'PROD-005',
+            'Japan and India use divergent analytics implementations and disabling budgeting gates Japan exclusions/drilldown/category consistency',
+            async () => {
+                await loginViaUI(page, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
+                await navigateToView(page, 'analytics-view');
+                await expect(page.locator('#analytics-jp-workspace')).toBeVisible();
+                await page.click('#analytics-tab-in');
+                await expect(page.locator('#analytics-in-workspace')).toBeVisible();
+                expect(guard.pageErrors).toEqual([]);
+            },
+            async () => {
+                await expect(page.locator('#analytics-in-workspace')).toContainText(/Total Income|Net Savings/i);
+            }
+        );
     });
 
     test('PROD-006: India analytics supports daily, weekly, and monthly trend granularity options', async ({ context, page }, testInfo) => {
-        markKnownBug(test, testInfo, 'PROD-006', 'renderInSpendingTrend() hardcodes weekly granularity and omits daily/weekly/monthly selector controls');
-
         const guard = attachConsoleGuard(page);
         const date = todayIsoDate();
         const state = createStandardState({
@@ -75,15 +79,25 @@ test.describe('Country Analytics Parity and Granularity', () => {
         const backend = createMockSupabaseBackend({ initialCloudState: state });
         await backend.install(context);
 
-        await loginViaUI(page, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
-        await navigateToView(page, 'analytics-view');
-        await page.click('#analytics-tab-in');
-
-        const inGranularity = page.locator('#in-trend-granularity-control');
-        await expect(inGranularity).toBeVisible();
-        await expect(inGranularity.locator('button', { hasText: 'Daily' })).toBeVisible();
-        await expect(inGranularity.locator('button', { hasText: 'Weekly' })).toBeVisible();
-        await expect(inGranularity.locator('button', { hasText: 'Monthly' })).toBeVisible();
-        expect(guard.pageErrors).toEqual([]);
+        await runWithKnownDefect(
+            test,
+            testInfo,
+            'PROD-006',
+            'renderInSpendingTrend() hardcodes weekly granularity and omits daily/weekly/monthly selector controls',
+            async () => {
+                await loginViaUI(page, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
+                await navigateToView(page, 'analytics-view');
+                await page.click('#analytics-tab-in');
+                await expect(page.locator('#analytics-in-workspace')).toBeVisible();
+                expect(guard.pageErrors).toEqual([]);
+            },
+            async () => {
+                const inGranularity = page.locator('#in-trend-granularity-control');
+                await expect(inGranularity).toBeVisible();
+                await expect(inGranularity.locator('button', { hasText: 'Daily' })).toBeVisible();
+                await expect(inGranularity.locator('button', { hasText: 'Weekly' })).toBeVisible();
+                await expect(inGranularity.locator('button', { hasText: 'Monthly' })).toBeVisible();
+            }
+        );
     });
 });

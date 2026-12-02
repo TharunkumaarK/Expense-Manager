@@ -53,33 +53,80 @@ if (
     throw new Error('[Supabase Security] Privileged secret or service-role keys detected in client configuration! Execution halted.');
 }
 
+const appDiagnostics = {
+    _maxEvents: 12,
+    _events: [],
+
+    sanitizeCode(value) {
+        if (!value || typeof value !== 'string') return 'UNKNOWN_ERROR';
+        let cleaned = value
+            .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
+            .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[redacted-uuid]')
+            .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted-jwt]')
+            .replace(/(sb_(?:publishable|secret)_[A-Za-z0-9_-]+|service_role)/gi, '[redacted-key]')
+            .replace(/(access_token|refresh_token|password)=[^&\s]+/gi, '$1=[redacted]');
+        if (cleaned.length > 64) cleaned = `${cleaned.slice(0, 64)}...`;
+        return cleaned.replace(/[^A-Za-z0-9_.:/\- ]/g, '').trim() || 'UNKNOWN_ERROR';
+    },
+
+    record(source, code) {
+        const safeSource = this.sanitizeCode(source || 'app');
+        const safeCode = this.sanitizeCode(String(code || 'UNKNOWN_ERROR'));
+        this._events.push({
+            at: new Date().toISOString(),
+            source: safeSource,
+            code: safeCode
+        });
+        if (this._events.length > this._maxEvents) {
+            this._events.splice(0, this._events.length - this._maxEvents);
+        }
+    },
+
+    getEvents() {
+        return this._events.map(ev => ({ ...ev }));
+    }
+};
+window.appDiagnostics = appDiagnostics;
+
 const supabaseClient = {
     client: window.supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.publishableKey),
     session: null,
     isInitialized: false,
     realtimeChannel: null,
     isRecoveryMode: false,
+    authMode: 'signin',
+    pendingConfirmationEmail: '',
+    resendCooldownSeconds: 0,
+    _resendTimer: null,
+    _isAuthSubmitting: false,
+    _uiUpdatePromise: null,
+    _lastInitializedUserId: null,
+
+    _getApprovedRedirectUrl() {
+        return window.location.origin + window.location.pathname;
+    },
 
     async init() {
-        // 1. Check for error fragments from expired/invalid recovery links first.
-        const hasRecoveryError = this._checkForRecoveryErrors();
-        if (hasRecoveryError) {
+        // 1. Check for URL callback error fragments first (expired confirmation or recovery link).
+        const callbackError = this._checkForAuthCallbackErrors();
+        if (callbackError) {
             this.isRecoveryMode = false;
             await this.updateUI(false);
+            this.showError(callbackError);
             return;
         }
 
-        // 2. Synchronously check if URL hash or search params indicate password recovery.
-        // This MUST be checked immediately so isRecoveryMode is true BEFORE getSession()
-        // resolves or onAuthStateChange fires, preventing the dashboard from rendering.
+        // 2. Synchronously detect password recovery URLs (never confuse signup/email confirmation links).
         if (this._isRecoveryUrl()) {
             this.isRecoveryMode = true;
             this.showResetPasswordScreen();
+        } else if (this._isSignupConfirmationUrl()) {
+            this.isRecoveryMode = false;
+            history.replaceState(null, '', window.location.pathname + window.location.search);
         }
 
         // 3. Register onAuthStateChange BEFORE getSession() to avoid missed/out-of-order events.
         this.client.auth.onAuthStateChange(async (event, session) => {
-            console.log('[Auth] State change event:', event);
             this.session = session;
 
             if (event === 'PASSWORD_RECOVERY') {
@@ -88,8 +135,6 @@ const supabaseClient = {
                 return;
             }
 
-            // Guard: while in recovery mode, ignore SIGNED_IN or INITIAL_SESSION
-            // so that the dashboard is never displayed over the reset screen.
             if (this.isRecoveryMode) {
                 this.showResetPasswordScreen();
                 return;
@@ -97,6 +142,7 @@ const supabaseClient = {
 
             if (event === 'SIGNED_OUT') {
                 this.isRecoveryMode = false;
+                this._lastInitializedUserId = null;
                 if (typeof storage !== 'undefined') {
                     storage.onUserLogout();
                 }
@@ -110,14 +156,29 @@ const supabaseClient = {
                 return;
             }
 
-            if (event === 'SIGNED_IN') {
+            if (event === 'TOKEN_REFRESHED') {
+                return;
+            }
+
+            if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') {
+                if (!session) return;
+                // Wait for boot initialization or avoid duplicate re-sync for the exact same user
+                if (!this.isInitialized) return;
+                if (this._lastInitializedUserId === session.user?.id && typeof app !== 'undefined' && app._hasInit) {
+                    return;
+                }
                 await this.updateUI(true);
             }
         });
 
         // 4. Retrieve or exchange existing session
-        const { data: { session } } = await this.client.auth.getSession();
-        this.session = session;
+        try {
+            const { data: { session } } = await this.client.auth.getSession();
+            this.session = session;
+        } catch (err) {
+            appDiagnostics.record('auth.getSession', err?.code || 'SESSION_READ_ERROR');
+            this.session = null;
+        }
         this.isInitialized = true;
 
         // 5. Update UI: show reset screen if in recovery mode, otherwise normal UI.
@@ -128,10 +189,6 @@ const supabaseClient = {
         }
     },
 
-    /**
-     * Check whether the current URL contains password recovery indicators
-     * in the hash fragment (implicit flow) or query string (PKCE flow).
-     */
     _isRecoveryUrl() {
         const hash = window.location.hash;
         const search = window.location.search;
@@ -141,35 +198,179 @@ const supabaseClient = {
         return hashParams.get('type') === 'recovery' || searchParams.get('type') === 'recovery';
     },
 
-    /**
-     * Check the URL hash for error parameters from an expired or invalid
-     * recovery link. Supabase redirects with:
-     *   #error=...&error_code=...&error_description=...
-     * Returns true if an error was found and handled, false otherwise.
-     */
-    _checkForRecoveryErrors() {
+    _isSignupConfirmationUrl() {
         const hash = window.location.hash;
-        if (!hash) return false;
-        const params = new URLSearchParams(hash.startsWith('#') ? hash.substring(1) : hash);
-        const error = params.get('error');
-        const errorDesc = params.get('error_description');
-        if (error) {
-            // Clean up the URL hash so it doesn't persist on refresh
-            history.replaceState(null, '', window.location.pathname + window.location.search);
-            const message = errorDesc
-                ? errorDesc.replace(/\+/g, ' ')
-                : 'This recovery link is invalid or has expired.';
-            this.showError(message);
-            return true;
+        const search = window.location.search;
+        const hashParams = new URLSearchParams(hash.startsWith('#') ? hash.substring(1) : hash);
+        const searchParams = new URLSearchParams(search);
+        const hashType = hashParams.get('type');
+        const queryType = searchParams.get('type');
+        return ['signup', 'email', 'magiclink'].includes(hashType) || ['signup', 'email'].includes(queryType);
+    },
+
+    _checkForAuthCallbackErrors() {
+        const hash = window.location.hash;
+        const search = window.location.search;
+        const hashParams = new URLSearchParams(hash && hash.startsWith('#') ? hash.substring(1) : (hash || ''));
+        const searchParams = new URLSearchParams(search || '');
+        const error = hashParams.get('error') || searchParams.get('error');
+        const errorCode = hashParams.get('error_code') || searchParams.get('error_code');
+        const errorDesc = hashParams.get('error_description') || searchParams.get('error_description');
+        if (!error && !errorCode) return null;
+
+        appDiagnostics.record('auth.callback', errorCode || error || 'CALLBACK_ERROR');
+        history.replaceState(null, '', window.location.pathname);
+
+        if (errorCode === 'otp_expired' || /expired/i.test(errorDesc || '')) {
+            return 'This verification or recovery link is invalid or has expired. Please request a new one.';
         }
-        return false;
+        return errorDesc ? errorDesc.replace(/\+/g, ' ') : 'Authentication link is invalid or has expired.';
+    },
+
+    setAuthMode(mode) {
+        if (mode !== 'signin' && mode !== 'signup') return;
+        this.authMode = mode;
+        this.clearError();
+        this._hideInlineResend();
+
+        const signInTab = document.getElementById('auth-mode-signin');
+        const signUpTab = document.getElementById('auth-mode-signup');
+        const titleEl = document.getElementById('auth-title-text');
+        const descEl = document.getElementById('auth-desc-text');
+        const submitLabel = document.getElementById('auth-btn-label');
+        const passwordInput = document.getElementById('auth-password');
+        const forgotLink = document.getElementById('auth-forgot-link');
+        const form = document.getElementById('auth-form');
+        const pendingPanel = document.getElementById('auth-confirmation-pending');
+
+        if (form) form.style.display = 'flex';
+        if (pendingPanel) pendingPanel.style.display = 'none';
+
+        if (signInTab) {
+            signInTab.classList.toggle('active', mode === 'signin');
+            signInTab.setAttribute('aria-selected', String(mode === 'signin'));
+        }
+        if (signUpTab) {
+            signUpTab.classList.toggle('active', mode === 'signup');
+            signUpTab.setAttribute('aria-selected', String(mode === 'signup'));
+        }
+
+        if (mode === 'signup') {
+            if (titleEl) titleEl.textContent = 'Create account';
+            if (descEl) descEl.textContent = 'Register with your email to initialize your ledger';
+            if (submitLabel) submitLabel.textContent = 'Create Account';
+            if (passwordInput) passwordInput.setAttribute('autocomplete', 'new-password');
+            if (forgotLink) forgotLink.style.display = 'none';
+        } else {
+            if (titleEl) titleEl.textContent = 'Welcome!';
+            if (descEl) descEl.textContent = 'Sign in to access your ledger';
+            if (submitLabel) submitLabel.textContent = 'Sign In';
+            if (passwordInput) passwordInput.setAttribute('autocomplete', 'current-password');
+            if (forgotLink) forgotLink.style.display = '';
+        }
+    },
+
+    showConfirmationPending(email) {
+        this.pendingConfirmationEmail = String(email || '').trim();
+        this.clearError();
+        this._hideInlineResend();
+
+        const form = document.getElementById('auth-form');
+        const pendingPanel = document.getElementById('auth-confirmation-pending');
+        const emailEl = document.getElementById('auth-pending-email');
+        const titleEl = document.getElementById('auth-title-text');
+        const descEl = document.getElementById('auth-desc-text');
+        const resendStatus = document.getElementById('auth-resend-status');
+
+        if (form) form.style.display = 'none';
+        if (pendingPanel) pendingPanel.style.display = 'flex';
+        if (emailEl) emailEl.textContent = this.pendingConfirmationEmail;
+        if (titleEl) titleEl.textContent = 'Confirm your email';
+        if (descEl) descEl.textContent = 'Verification required to activate your account';
+        if (resendStatus) {
+            resendStatus.style.display = 'none';
+            resendStatus.textContent = '';
+        }
+        this._updateResendButtonsUI();
+    },
+
+    returnToSignIn() {
+        const savedEmail = this.pendingConfirmationEmail || document.getElementById('auth-email')?.value || '';
+        this.setAuthMode('signin');
+        const emailInput = document.getElementById('auth-email');
+        if (emailInput && savedEmail) {
+            emailInput.value = savedEmail;
+        }
+        const passwordInput = document.getElementById('auth-password');
+        if (passwordInput) passwordInput.value = '';
+    },
+
+    _showInlineResend(email) {
+        this.pendingConfirmationEmail = String(email || '').trim();
+        const inlineRow = document.getElementById('auth-resend-inline');
+        if (inlineRow) inlineRow.style.display = 'flex';
+        this._updateResendButtonsUI();
+    },
+
+    _hideInlineResend() {
+        const inlineRow = document.getElementById('auth-resend-inline');
+        if (inlineRow) inlineRow.style.display = 'none';
+    },
+
+    _startResendCooldown(seconds = 60) {
+        if (this._resendTimer) {
+            clearInterval(this._resendTimer);
+            this._resendTimer = null;
+        }
+        this.resendCooldownSeconds = seconds;
+        this._updateResendButtonsUI();
+        this._resendTimer = setInterval(() => {
+            this.resendCooldownSeconds = Math.max(0, this.resendCooldownSeconds - 1);
+            this._updateResendButtonsUI();
+            if (this.resendCooldownSeconds === 0) {
+                clearInterval(this._resendTimer);
+                this._resendTimer = null;
+            }
+        }, 1000);
+    },
+
+    _updateResendButtonsUI() {
+        const btn = document.getElementById('auth-resend-btn');
+        const label = document.getElementById('auth-resend-label');
+        const inlineBtn = document.getElementById('auth-inline-resend-btn');
+        const inCooldown = this.resendCooldownSeconds > 0;
+
+        if (btn) btn.disabled = this._isAuthSubmitting || inCooldown;
+        if (label) {
+            label.textContent = inCooldown
+                ? `Resend available in ${this.resendCooldownSeconds}s`
+                : 'Resend Confirmation Email';
+        }
+        if (inlineBtn) {
+            inlineBtn.disabled = this._isAuthSubmitting || inCooldown;
+            inlineBtn.textContent = inCooldown
+                ? `Wait ${this.resendCooldownSeconds}s`
+                : 'Resend confirmation';
+        }
+    },
+
+    _showResendStatus(msg, isError = true) {
+        const statusEl = document.getElementById('auth-resend-status');
+        const pendingVisible = document.getElementById('auth-confirmation-pending')?.style.display !== 'none';
+        if (pendingVisible && statusEl) {
+            statusEl.textContent = msg;
+            statusEl.style.color = isError ? 'var(--red)' : '#10b981';
+            statusEl.style.display = 'block';
+        } else {
+            this.showError(msg, isError);
+        }
     },
 
     showError(msg, isError = true) {
         const errEl = document.getElementById('auth-error');
         if (errEl) {
             errEl.innerText = msg;
-            errEl.style.color = isError ? 'var(--red)' : '#10b981'; // red or green
+            errEl.style.color = isError ? 'var(--red)' : '#10b981';
             errEl.style.display = 'block';
         }
     },
@@ -182,52 +383,186 @@ const supabaseClient = {
         }
     },
 
+    async handleAuthSubmit() {
+        return this.handleLogin();
+    },
+
+    _classifyAuthError(error, context = 'signin') {
+        const code = String(error?.code || error?.error_code || error?.error || '').toLowerCase();
+        const msg = String(error?.message || error?.error_description || '').toLowerCase();
+
+        if (code === 'email_not_confirmed' || msg.includes('email not confirmed')) {
+            return { kind: 'email_not_confirmed', code: code || 'email_not_confirmed' };
+        }
+        if (code === 'invalid_credentials' || code === 'invalid_grant' || msg.includes('invalid login credentials')) {
+            return { kind: 'invalid_credentials', code: code || 'invalid_credentials' };
+        }
+        if (code === 'over_email_send_rate_limit' || code === 'over_request_rate_limit' || error?.status === 429 || msg.includes('rate limit')) {
+            return { kind: 'rate_limit', code: code || 'over_email_send_rate_limit' };
+        }
+        if (code === 'weak_password' || msg.includes('weak password') || msg.includes('at least 6')) {
+            return { kind: 'weak_password', code: code || 'weak_password' };
+        }
+        if (code === 'user_already_exists' || code === 'email_exists') {
+            return { kind: 'signup_ambiguous', code };
+        }
+        if (msg.includes('failed to fetch') || msg.includes('network') || error?.name === 'TypeError') {
+            return { kind: 'network', code: code || 'NETWORK_ERROR' };
+        }
+        return { kind: 'other', code: code || `${context}_error` };
+    },
+
     async handleLogin() {
+        if (this._isAuthSubmitting) return;
         this.clearError();
-        const email = document.getElementById('auth-email').value;
-        const password = document.getElementById('auth-password').value;
+        this._hideInlineResend();
+
+        const emailInput = document.getElementById('auth-email');
+        const passwordInput = document.getElementById('auth-password');
+        const email = String(emailInput?.value || '').trim();
+        const password = String(passwordInput?.value || '');
         const btn = document.getElementById('auth-btn');
         const label = document.getElementById('auth-btn-label');
-        label.textContent = 'Loading...';
-        btn.disabled = true;
 
-        // Try to log in
-        const { data, error } = await this.client.auth.signInWithPassword({ email, password });
-        
-        if (error) {
-            if (error.message.toLowerCase().includes('invalid login credentials')) {
-                const { data: signUpData, error: signUpError } = await this.client.auth.signUp({ email, password });
-                if (signUpError) {
-                    this.showError(signUpError.message);
-                } else if (signUpData.user && signUpData.user.identities && signUpData.user.identities.length === 0) {
-                    this.showError('User already exists, but invalid password.');
-                } else {
-                    if (!signUpData.session) {
-                        this.showError('Account created! Please check your email for a confirmation link (or disable Email Confirmations in Supabase settings).');
+        if (!email || !password) {
+            this.showError('Please enter both your email address and password.');
+            return;
+        }
+
+        const isSignUp = this.authMode === 'signup';
+        this._isAuthSubmitting = true;
+        if (label) label.textContent = isSignUp ? 'Creating Account...' : 'Signing In...';
+        if (btn) btn.disabled = true;
+
+        try {
+            if (!isSignUp) {
+                const { data, error } = await this.client.auth.signInWithPassword({ email, password });
+                if (error) {
+                    const classified = this._classifyAuthError(error, 'signin');
+                    appDiagnostics.record('auth.signin', classified.code);
+                    if (classified.kind === 'email_not_confirmed') {
+                        this.showError('Please confirm your email address before signing in.');
+                        this._showInlineResend(email);
+                    } else if (classified.kind === 'invalid_credentials') {
+                        this.showError('Invalid email or password. Please check your credentials and try again.');
+                    } else if (classified.kind === 'rate_limit') {
+                        this.showError('Too many authentication attempts. Please wait a few minutes and try again.');
+                    } else if (classified.kind === 'network') {
+                        this.showError('Unable to reach authentication service. Check your connection and try again.');
                     } else {
-                        this.session = signUpData.session;
-                        await this.updateUI(true);
+                        this.showError(error.message || 'Sign in failed. Please try again.');
                     }
+                    return;
+                }
+
+                if (data?.session) {
+                    this.session = data.session;
+                    await this.updateUI(true);
                 }
             } else {
-                this.showError(error.message);
+                const { data: signUpData, error: signUpError } = await this.client.auth.signUp({
+                    email,
+                    password,
+                    options: { emailRedirectTo: this._getApprovedRedirectUrl() }
+                });
+                if (signUpError) {
+                    const classified = this._classifyAuthError(signUpError, 'signup');
+                    appDiagnostics.record('auth.signup', classified.code);
+                    if (classified.kind === 'signup_ambiguous') {
+                        // Preserve account-enumeration protections cleanly
+                        this.showError('Unable to complete registration with that email. If you already have an account, switch to Sign In or reset your password.');
+                    } else if (classified.kind === 'weak_password') {
+                        this.showError('Password must be at least 6 characters long.');
+                    } else if (classified.kind === 'rate_limit') {
+                        this.showError('Confirmation email limit reached. Please wait a few minutes before retrying.');
+                    } else if (classified.kind === 'network') {
+                        this.showError('Network error while creating your account. Check your connection and retry.');
+                    } else {
+                        this.showError(signUpError.message || 'Registration could not be completed.');
+                    }
+                    return;
+                }
+
+                if (signUpData?.user && Array.isArray(signUpData.user.identities) && signUpData.user.identities.length === 0) {
+                    // Supabase anti-enumeration response for an existing account
+                    appDiagnostics.record('auth.signup', 'IDENTITIES_EMPTY');
+                    this.showError('Unable to complete registration with that email. If you already have an account, switch to Sign In or reset your password.');
+                    return;
+                }
+
+                if (signUpData?.session) {
+                    this.session = signUpData.session;
+                    await this.updateUI(true);
+                } else {
+                    this.showConfirmationPending(email);
+                }
             }
-        } else if (data && data.session) {
-            this.session = data.session;
-            await this.updateUI(true);
+        } catch (err) {
+            appDiagnostics.record('auth.submit', err?.code || 'AUTH_NETWORK_EXCEPTION');
+            this.showError('Network error during authentication. Please check your connection and try again.');
+        } finally {
+            this._isAuthSubmitting = false;
+            if (label) label.textContent = this.authMode === 'signup' ? 'Create Account' : 'Sign In';
+            if (btn) btn.disabled = false;
+            this._updateResendButtonsUI();
         }
-        
-        label.textContent = 'Sign In / Sign Up';
-        btn.disabled = false;
+    },
+
+    async handleResendConfirmation() {
+        if (this._isAuthSubmitting || this.resendCooldownSeconds > 0) return;
+
+        const targetEmail = (this.pendingConfirmationEmail || document.getElementById('auth-email')?.value || '').trim();
+        if (!targetEmail) {
+            this._showResendStatus('Please enter your email address before resending confirmation.', true);
+            return;
+        }
+
+        this._isAuthSubmitting = true;
+        this._updateResendButtonsUI();
+
+        try {
+            const { error } = await this.client.auth.resend({
+                type: 'signup',
+                email: targetEmail,
+                options: {
+                    emailRedirectTo: this._getApprovedRedirectUrl()
+                }
+            });
+
+            if (error) {
+                const classified = this._classifyAuthError(error, 'resend');
+                appDiagnostics.record('auth.resend', classified.code);
+                if (classified.kind === 'rate_limit') {
+                    this._startResendCooldown(60);
+                    this._showResendStatus('Rate limit reached. Please wait before requesting another confirmation email.', true);
+                } else if (classified.kind === 'network') {
+                    this._showResendStatus('Network error while resending confirmation. Check your connection and retry.', true);
+                } else {
+                    this._showResendStatus(error.message || 'Could not resend confirmation email.', true);
+                }
+                return;
+            }
+
+            this._startResendCooldown(60);
+            this._showResendStatus('Confirmation email sent. Please check your inbox and spam folder.', false);
+        } catch (err) {
+            appDiagnostics.record('auth.resend', err?.code || 'RESEND_EXCEPTION');
+            this._showResendStatus('Network error while resending confirmation. Please retry shortly.', true);
+        } finally {
+            this._isAuthSubmitting = false;
+            this._updateResendButtonsUI();
+        }
     },
 
     async handleLogout() {
         try {
             await this.client.auth.signOut();
         } catch (e) {
+            appDiagnostics.record('auth.signOut', e?.code || 'SIGNOUT_ERROR');
             console.error('[Auth] Sign out error:');
         }
         this.session = null;
+        this._lastInitializedUserId = null;
 
         // Clean up storage and reset to clean state
         if (typeof storage !== 'undefined') {
@@ -242,10 +577,26 @@ const supabaseClient = {
             }
         }
 
+        this.setAuthMode('signin');
         await this.updateUI(false);
     },
 
     async updateUI(isAuthChange = false) {
+        if (this._uiUpdatePromise) {
+            await this._uiUpdatePromise;
+        }
+        const run = this._performUpdateUI(isAuthChange);
+        this._uiUpdatePromise = run;
+        try {
+            return await run;
+        } finally {
+            if (this._uiUpdatePromise === run) {
+                this._uiUpdatePromise = null;
+            }
+        }
+    },
+
+    async _performUpdateUI(isAuthChange = false) {
         const authScreen = document.getElementById('auth-screen');
         const appContent = document.getElementById('app-content');
         const bottomNav = document.getElementById('bottom-nav');
@@ -253,7 +604,7 @@ const supabaseClient = {
         const resetScreen = document.getElementById('reset-password-screen');
         const syncErrorScreen = document.getElementById('sync-error-screen');
         const onboardingScreen = document.getElementById('onboarding-screen');
-        
+
         // Never show the dashboard while in recovery mode
         if (this.isRecoveryMode) {
             if (authScreen) authScreen.style.display = 'none';
@@ -269,7 +620,7 @@ const supabaseClient = {
         if (this.session) {
             if (authScreen) authScreen.style.display = 'none';
             if (resetScreen) resetScreen.style.display = 'none';
-            
+
             const emailDisplay = document.getElementById('account-email-display');
             if (emailDisplay) emailDisplay.innerText = `Logged in as ${this.session.user.email}`;
 
@@ -280,6 +631,12 @@ const supabaseClient = {
             // Sync from Supabase — if remote is newer, fully re-initialize the app
             if (typeof storage !== 'undefined') {
                 const userId = this.session.user.id;
+                const userSwitched = this._lastInitializedUserId && this._lastInitializedUserId !== userId;
+                if (userSwitched && typeof app !== 'undefined') {
+                    app._hasInit = false;
+                    app.clearViewsOnLogout?.();
+                }
+
                 storage.onUserLogin(userId);
                 const stateChanged = await storage.syncFromSupabase();
                 if (this.session?.user?.id !== userId || storage.currentUserId !== userId) return;
@@ -309,6 +666,7 @@ const supabaseClient = {
                 // 2. If account requires onboarding (new user or incomplete setup), activate desktop onboarding
                 const requiresOnboarding = storage.isNewUser() || accountStatus === 'ONBOARDING_INCOMPLETE';
                 if (requiresOnboarding && typeof onboardingController !== 'undefined') {
+                    this._lastInitializedUserId = userId;
                     if (appContent) appContent.style.display = 'none';
                     if (bottomNav) bottomNav.style.display = 'none';
                     if (mainFab) mainFab.style.display = 'none';
@@ -323,16 +681,14 @@ const supabaseClient = {
                 if (bottomNav) bottomNav.style.display = 'flex';
                 if (mainFab) mainFab.style.display = 'flex';
 
+                this._lastInitializedUserId = userId;
                 if (typeof app !== 'undefined') {
                     if (!app._hasInit) {
-                        console.log('[Sync] Initializing app after sync...');
                         app._hasInit = true;
                         app.init();
                     } else if (stateChanged) {
-                        // Remote state was newer: fully re-init to apply rollover etc.
-                        console.log('[Sync] State updated from remote. Re-initializing app...');
                         app.init();
-                    } else if (typeof app.renderAll === 'function') {
+                    } else if (!isAuthChange && typeof app.renderAll === 'function') {
                         app.renderAll();
                     }
                 }
@@ -379,7 +735,7 @@ const supabaseClient = {
             this.showError('Please enter your email address first.');
             return;
         }
-        
+
         const btn = document.getElementById('auth-btn');
         const label = document.getElementById('auth-btn-label');
         label.textContent = 'Sending link...';

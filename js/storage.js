@@ -766,7 +766,7 @@ class StorageManager {
                         .from('app_state')
                         .select('state, updated_at')
                         .eq('user_id', supabaseClient.session.user.id)
-                        .single();
+                        .maybeSingle();
                     if (latestRemote && latestRemote.state) {
                         const actualRemoteRev = Number(latestRemote.state.revision || 0);
                         if (actualRemoteRev !== currentServerRev) {
@@ -1879,49 +1879,53 @@ class StorageManager {
                 .from('app_state')
                 .select('state, updated_at')
                 .eq('user_id', userId)
-                .single();
+                .maybeSingle();
 
             if (this.currentUserId !== userId || supabaseClient.session?.user?.id !== userId) return false;
 
             if (error) {
-                if (error.code === 'PGRST116') {
-                    // No remote state found in Supabase for this user
-                    const isDraft = this.isDraftOnboardingConfiguration(this.state);
-                    const hasEstablishedLegacy = this.isEstablishedLegacyFinancialData(this.state);
+                console.error('[Sync] Error fetching from Supabase:');
+                if (typeof window !== 'undefined' && window.appDiagnostics) {
+                    window.appDiagnostics.record('syncFromSupabase', error.code || 'SYNC_FETCH_ERROR');
+                }
+                // Any query/network/auth/cardinality error fails closed cleanly
+                this.accountStatus = 'SYNC_FAILED';
+                this.cloudSyncStatus = 'FAILED';
+                this.syncError = error.message || String(error);
+                this.initialSyncDone = true;
+                return false;
+            }
 
-                    if (hasEstablishedLegacy) {
-                        console.log('[Sync] No remote state found, but established legacy financial data detected. Initializing cloud backup...');
-                        this.accountStatus = 'EXISTING_USER';
-                        this.cloudSyncStatus = 'SYNCING';
-                        if (this.state.preferences) {
-                            this.state.preferences.onboardingCompleted = true;
-                        }
-                        this.initialSyncDone = true;
-                        const pushed = await this.pushToSupabase({ isInitialization: true });
-                        this.cloudSyncStatus = pushed ? 'CONFIRMED' : 'FAILED';
-                    } else if (isDraft) {
-                        console.log('[Sync] Incomplete onboarding draft detected locally. Preserving local draft, deferring cloud push.');
-                        this.accountStatus = 'ONBOARDING_INCOMPLETE';
-                        this.cloudSyncStatus = 'IDLE';
-                        this.initialSyncDone = true;
-                    } else {
-                        console.log('[Sync] Genuine new user account detected (no remote row, empty financial data). Onboarding required.');
-                        this.accountStatus = 'NEW_USER';
-                        this.cloudSyncStatus = 'IDLE';
-                        if (this.state.preferences) {
-                            this.state.preferences.onboardingCompleted = false;
-                            this.state.preferences.onboardingStep = 1;
-                        }
-                        this.initialSyncDone = true;
-                        // Intentionally do NOT push placeholder default wallets to cloud yet!
+            if (!data) {
+                // Legitimate 0-row missing remote state for user (without spurious HTTP 406)
+                const isDraft = this.isDraftOnboardingConfiguration(this.state);
+                const hasEstablishedLegacy = this.isEstablishedLegacyFinancialData(this.state);
+
+                if (hasEstablishedLegacy) {
+                    console.log('[Sync] No remote state found, but established legacy financial data detected. Initializing cloud backup...');
+                    this.accountStatus = 'EXISTING_USER';
+                    this.cloudSyncStatus = 'SYNCING';
+                    if (this.state.preferences) {
+                        this.state.preferences.onboardingCompleted = true;
                     }
-                } else {
-                    console.error('[Sync] Error fetching from Supabase:');
-                    // Network or server error: fail closed!
-                    this.accountStatus = 'SYNC_FAILED';
-                    this.cloudSyncStatus = 'FAILED';
-                    this.syncError = error.message || String(error);
                     this.initialSyncDone = true;
+                    const pushed = await this.pushToSupabase({ isInitialization: true });
+                    this.cloudSyncStatus = pushed ? 'CONFIRMED' : 'FAILED';
+                } else if (isDraft) {
+                    console.log('[Sync] Incomplete onboarding draft detected locally. Preserving local draft, deferring cloud push.');
+                    this.accountStatus = 'ONBOARDING_INCOMPLETE';
+                    this.cloudSyncStatus = 'IDLE';
+                    this.initialSyncDone = true;
+                } else {
+                    console.log('[Sync] Genuine new user account detected (no remote row, empty financial data). Onboarding required.');
+                    this.accountStatus = 'NEW_USER';
+                    this.cloudSyncStatus = 'IDLE';
+                    if (this.state.preferences) {
+                        this.state.preferences.onboardingCompleted = false;
+                        this.state.preferences.onboardingStep = 1;
+                    }
+                    this.initialSyncDone = true;
+                    // Intentionally do NOT push placeholder default wallets to cloud yet!
                 }
                 return false;
             }
@@ -2219,7 +2223,7 @@ class StorageManager {
                             .from('app_state')
                             .select('user_id, state, updated_at')
                             .eq('user_id', requestUserId)
-                            .single();
+                            .maybeSingle();
                         if (!isCurrentAccount()) return false;
                         if (remoteRow && remoteRow.state) {
                             const remoteRev = Number(remoteRow.state.revision);
@@ -2353,7 +2357,7 @@ class StorageManager {
                     .from('app_state')
                     .select('user_id, state, updated_at')
                     .eq('user_id', requestUserId)
-                    .single();
+                    .maybeSingle();
 
                 if (!isCurrentAccount()) return false;
                 if (remoteRow && remoteRow.state) {

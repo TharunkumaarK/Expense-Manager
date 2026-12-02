@@ -324,6 +324,9 @@
          * Hide the onboarding screen.
          */
         hide() {
+            if (typeof this._closeActiveWalletModal === 'function') {
+                this._closeActiveWalletModal({ restoreFocus: false });
+            }
             const screen = document.getElementById('onboarding-screen');
             if (screen) {
                 screen.style.display = 'none';
@@ -867,6 +870,14 @@
                 return;
             }
 
+            if (typeof this._closeActiveWalletModal === 'function') {
+                this._closeActiveWalletModal({ restoreFocus: false });
+            }
+
+            const previouslyFocused = (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement)
+                ? document.activeElement
+                : null;
+
             const countryNames = { JP: 'Japan', IN: 'India', DE: 'Germany' };
             const defaultNames = { JP: 'Savings Account', IN: 'Emergency Fund', DE: 'Savings Account' };
             const allThemes = typeof WALLET_THEMES !== 'undefined' ? WALLET_THEMES : ONBOARDING_WALLET_THEMES;
@@ -909,27 +920,46 @@
             this.populateThemePicker('onboarding-wallet-theme-picker', initialThemeId, region);
 
             modal.style.display = 'flex';
+            void modal.offsetWidth;
+            modal.classList.add('active');
+            document.body.style.overflow = 'hidden';
+
             if (typeof lucide !== 'undefined' && lucide.createIcons) {
                 lucide.createIcons();
             }
 
-            setTimeout(() => {
-                nameInput.focus();
-                nameInput.select();
+            const focusTimer = setTimeout(() => {
+                if (modal.classList.contains('active')) {
+                    nameInput.focus();
+                    nameInput.select();
+                }
             }, 60);
 
-            const closeModal = () => {
+            const closeModal = ({ restoreFocus = true } = {}) => {
+                clearTimeout(focusTimer);
+                modal.classList.remove('active');
                 modal.style.display = 'none';
                 form.onsubmit = null;
                 if (closeBtn) closeBtn.onclick = null;
                 if (cancelBtn) cancelBtn.onclick = null;
                 modal.onclick = null;
                 window.removeEventListener('keydown', handleKey);
+                if (this._closeActiveWalletModal === closeModal) {
+                    this._closeActiveWalletModal = null;
+                }
+                if (!document.querySelector('.modal-overlay.active, .closing-modal-backdrop.active, .focus-overlay.active')) {
+                    document.body.style.overflow = '';
+                }
+                if (restoreFocus && previouslyFocused && previouslyFocused.isConnected) {
+                    previouslyFocused.focus();
+                }
             };
+            this._closeActiveWalletModal = closeModal;
 
             const handleKey = (e) => {
                 if (e.key === 'Escape') {
                     e.preventDefault();
+                    e.stopPropagation();
                     closeModal();
                 }
             };
@@ -1011,7 +1041,7 @@
                     };
                 }
 
-                closeModal();
+                closeModal({ restoreFocus: false });
                 this.persistDraftLocally();
                 this.renderStep3();
                 this.updateLiveShowcase();
@@ -1021,8 +1051,8 @@
             };
 
             form.onsubmit = submitHandler;
-            if (closeBtn) closeBtn.onclick = closeModal;
-            if (cancelBtn) cancelBtn.onclick = closeModal;
+            if (closeBtn) closeBtn.onclick = () => closeModal();
+            if (cancelBtn) cancelBtn.onclick = () => closeModal();
             modal.onclick = (e) => {
                 if (e.target === modal) closeModal();
             };

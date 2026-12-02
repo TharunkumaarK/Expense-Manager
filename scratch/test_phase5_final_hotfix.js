@@ -129,8 +129,8 @@ function createMockEnvironment(options = {}) {
                     contains: (c) => classes.has(c),
                     _classes: classes
                 },
-                appendChild: (child) => {},
-                removeChild: (child) => {}
+                appendChild: (child) => { },
+                removeChild: (child) => { }
             };
         }
         return domElements[id];
@@ -143,8 +143,8 @@ function createMockEnvironment(options = {}) {
         body: { style: {} },
         getElementById: (id) => getOrCreateElement(id),
         createElement: (tag) => getOrCreateElement(`elem_${Math.random().toString(36).substring(2, 7)}`),
-        addEventListener: () => {},
-        removeEventListener: () => {}
+        addEventListener: () => { },
+        removeEventListener: () => { }
     };
 
     const sandbox = {
@@ -177,7 +177,7 @@ function createMockEnvironment(options = {}) {
         confirm: (msg) => confirmReturnValue,
         CountryConfig: require('../js/country-config.js').CountryConfig,
         SUPABASE_CONFIG: { storageKey: options.storageKey || 'em_test_hotfix' },
-        lucide: { createIcons: () => {} }
+        lucide: { createIcons: () => { } }
     };
     sandbox.window = sandbox;
     sandbox.global = sandbox;
@@ -237,9 +237,9 @@ async function runHotfixTests() {
         // Stub rendering methods to avoid DOM rendering overhead
         let renderAllCalled = false;
         context.app.renderAll = () => { renderAllCalled = true; };
-        context.app.renderTransactionsPage = () => {};
-        context.app.renderAnalyticsPage = () => {};
-        context.app.renderHistory = () => {};
+        context.app.renderTransactionsPage = () => { };
+        context.app.renderAnalyticsPage = () => { };
+        context.app.renderHistory = () => { };
 
         // Modal element
         const modal = getOrCreateElement('transaction-modal');
@@ -870,7 +870,8 @@ async function runHotfixTests() {
                     }),
                     select: () => ({
                         eq: () => ({
-                            single: () => Promise.resolve({ data: { state: remoteConflictingState }, error: null })
+                            single: () => Promise.resolve({ data: { state: remoteConflictingState }, error: null }),
+                            maybeSingle: () => Promise.resolve({ data: { state: remoteConflictingState }, error: null })
                         })
                     })
                 })
@@ -1217,6 +1218,10 @@ async function runHotfixTests() {
                             single: () => Promise.resolve({
                                 data: { user_id: 'user_test_revs', state: committedRemoteState },
                                 error: null
+                            }),
+                            maybeSingle: () => Promise.resolve({
+                                data: { user_id: 'user_test_revs', state: committedRemoteState },
+                                error: null
                             })
                         })
                     })
@@ -1279,6 +1284,10 @@ async function runHotfixTests() {
                     select: () => ({
                         eq: () => ({
                             single: () => Promise.resolve({
+                                data: { state: JSON.parse(JSON.stringify(remoteRev10)), updated_at: new Date().toISOString() },
+                                error: null
+                            }),
+                            maybeSingle: () => Promise.resolve({
                                 data: { state: JSON.parse(JSON.stringify(remoteRev10)), updated_at: new Date().toISOString() },
                                 error: null
                             })
@@ -1370,6 +1379,10 @@ async function runHotfixTests() {
                             single: () => Promise.resolve({
                                 data: { state: remoteState, updated_at: new Date().toISOString() },
                                 error: null
+                            }),
+                            maybeSingle: () => Promise.resolve({
+                                data: { state: remoteState, updated_at: new Date().toISOString() },
+                                error: null
                             })
                         })
                     })
@@ -1425,6 +1438,10 @@ async function runHotfixTests() {
                             single: () => Promise.resolve({
                                 data: { state: remoteConflicted, updated_at: new Date().toISOString() },
                                 error: null
+                            }),
+                            maybeSingle: () => Promise.resolve({
+                                data: { state: remoteConflicted, updated_at: new Date().toISOString() },
+                                error: null
                             })
                         })
                     })
@@ -1475,6 +1492,10 @@ async function runHotfixTests() {
                     select: () => ({
                         eq: () => ({
                             single: () => Promise.resolve({
+                                data: { state: remoteEqualRev, updated_at: new Date().toISOString() },
+                                error: null
+                            }),
+                            maybeSingle: () => Promise.resolve({
                                 data: { state: remoteEqualRev, updated_at: new Date().toISOString() },
                                 error: null
                             })
@@ -1536,6 +1557,10 @@ async function runHotfixTests() {
                     select: () => ({
                         eq: () => ({
                             single: () => Promise.resolve({
+                                data: { state: JSON.parse(JSON.stringify(remoteServerState)), updated_at: new Date().toISOString() },
+                                error: null
+                            }),
+                            maybeSingle: () => Promise.resolve({
                                 data: { state: JSON.parse(JSON.stringify(remoteServerState)), updated_at: new Date().toISOString() },
                                 error: null
                             })
@@ -1671,7 +1696,7 @@ async function runHotfixTests() {
         // Apply realtime update
         let modalOpened = false;
         context.app = {
-            updateSyncStatusPill: () => {},
+            updateSyncStatusPill: () => { },
             openConflictResolutionModal: () => { modalOpened = true; }
         };
 

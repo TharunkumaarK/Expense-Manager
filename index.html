@@ -118,17 +118,31 @@
             <!-- Right Pane: Authentication Workspace -->
             <div class="auth-form-pane">
                 <div class="auth-form-card">
+                    <div class="auth-mode-tabs" role="tablist" aria-label="Authentication mode">
+                        <button type="button" role="tab" id="auth-mode-signin" class="auth-mode-tab active"
+                            aria-selected="true" onclick="supabaseClient.setAuthMode('signin')">Sign In</button>
+                        <button type="button" role="tab" id="auth-mode-signup" class="auth-mode-tab"
+                            aria-selected="false" onclick="supabaseClient.setAuthMode('signup')">Create Account</button>
+                    </div>
+
                     <div class="auth-form-intro">
-                        <h2 class="auth-title">Welcome!</h2>
-                        <p class="auth-desc">Sign in to access your ledger</p>
+                        <h2 class="auth-title" id="auth-title-text">Welcome!</h2>
+                        <p class="auth-desc" id="auth-desc-text">Sign in to access your ledger</p>
                     </div>
 
                     <!-- Dynamic Error / Notice Banner -->
                     <div id="auth-error" class="auth-alert-banner" role="alert" style="display: none;"></div>
 
-                    <!-- Sign-in Form -->
+                    <!-- Inline Resend Trigger (Shown for unconfirmed sign-in attempts) -->
+                    <div id="auth-resend-inline" class="auth-resend-inline" style="display: none;">
+                        <span>Need a new confirmation email?</span>
+                        <button type="button" id="auth-inline-resend-btn" class="auth-forgot-link"
+                            onclick="supabaseClient.handleResendConfirmation()">Resend confirmation</button>
+                    </div>
+
+                    <!-- Sign-in / Create-Account Form -->
                     <form id="auth-form" class="auth-form"
-                        onsubmit="event.preventDefault(); supabaseClient.handleLogin();">
+                        onsubmit="event.preventDefault(); supabaseClient.handleAuthSubmit();">
                         <div class="auth-field-group">
                             <label class="auth-label" for="auth-email">Email</label>
                             <div class="auth-input-wrapper">
@@ -147,7 +161,7 @@
                         <div class="auth-field-group">
                             <div class="auth-label-row">
                                 <label class="auth-label" for="auth-password">Password</label>
-                                <button type="button" class="auth-forgot-link"
+                                <button type="button" id="auth-forgot-link" class="auth-forgot-link"
                                     onclick="supabaseClient.handleForgotPassword()">Forgot password?</button>
                             </div>
                             <div class="auth-input-wrapper">
@@ -181,6 +195,33 @@
                             <span id="auth-btn-label">Sign In</span>
                         </button>
                     </form>
+
+                    <!-- Dedicated Email Confirmation Pending View -->
+                    <div id="auth-confirmation-pending" class="auth-confirmation-pending" style="display: none;">
+                        <div class="auth-confirmation-box">
+                            <p class="auth-desc" style="color: var(--text-primary); margin-bottom: 8px;">
+                                Please confirm your email address before signing in.
+                            </p>
+                            <p class="auth-desc" style="font-size: 0.84rem; margin: 0;">
+                                Verification sent to <span id="auth-pending-email"
+                                    class="auth-confirmation-email"></span>. Click the confirmation link in your inbox,
+                                then sign in.
+                            </p>
+                        </div>
+                        <div id="auth-resend-status" class="auth-alert-banner" role="status" style="display: none;">
+                        </div>
+                        <div class="auth-confirmation-actions">
+                            <button type="button" id="auth-resend-btn" class="btn btn-primary auth-submit-btn"
+                                onclick="supabaseClient.handleResendConfirmation()">
+                                <span id="auth-resend-label">Resend Confirmation Email</span>
+                            </button>
+                            <button type="button" id="auth-back-to-signin-btn"
+                                class="btn btn-secondary auth-submit-btn"
+                                onclick="supabaseClient.returnToSignIn()">
+                                <span>Back to Sign In</span>
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -297,7 +338,8 @@
                     <i data-lucide="refresh-cw"></i>
                     <span>Retry Connection</span>
                 </button>
-                <button type="button" class="btn btn-secondary auth-submit-btn" onclick="supabaseClient.signOut()">
+                <button type="button" id="sync-error-signout-btn" class="btn btn-secondary auth-submit-btn"
+                    onclick="supabaseClient.handleLogout()">
                     <span>Sign Out</span>
                 </button>
             </div>
@@ -3129,6 +3171,35 @@
                                                         synchronization. Monetary concealment runs client-side without
                                                         data loss.
                                                     </p>
+                                                </div>
+                                            </div>
+
+                                            <div class="settings-form-row">
+                                                <div>
+                                                    <div class="settings-row-label">Troubleshooting Diagnostics</div>
+                                                    <div class="settings-row-desc">Copy a privacy-safe technical report
+                                                        containing only environment, sync status, schema version, and
+                                                        sanitized error codes (no emails, tokens, balances, or
+                                                        transactions).</div>
+                                                </div>
+                                                <div class="settings-control-wrap" style="gap: 10px;">
+                                                    <div style="display:flex; flex-wrap:wrap; gap:8px;">
+                                                        <button type="button" id="btn-copy-diagnostics"
+                                                            class="btn btn-secondary btn-sm"
+                                                            onclick="app.copyDiagnosticsReport()">
+                                                            <i data-lucide="clipboard-copy"></i>
+                                                            <span>Copy Diagnostics</span>
+                                                        </button>
+                                                        <button type="button" id="btn-toggle-diagnostics-preview"
+                                                            class="btn btn-ghost btn-sm"
+                                                            onclick="app.toggleDiagnosticsPreview()">
+                                                            <span>Preview Report</span>
+                                                        </button>
+                                                    </div>
+                                                    <div id="diagnostics-preview-wrap" style="display: none;">
+                                                        <pre id="diagnostics-preview-text"
+                                                            style="margin:0; padding:10px 12px; border-radius:8px; background:rgba(0,0,0,0.35); border:1px solid rgba(255,255,255,0.08); font-size:0.72rem; line-height:1.45; color:var(--text-secondary); overflow-x:auto; white-space:pre-wrap; word-break:break-word;"></pre>
+                                                    </div>
                                                 </div>
                                             </div>
                                         </div>

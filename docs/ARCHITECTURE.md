@@ -37,26 +37,26 @@ User UI Event (index.html / js/app.js / js/onboarding.js)
 | Development / Staging | `test` | `branch-deploy` / `deploy-preview` | `nyetklojxqnawdtrrhma` | `em_connected_v2_dev` |
 | Production | `main` | `production` | `xrovzkibilgbpawnunle` | `em_connected_v2` |
 
-## 4. Modal & Overlay Lifecycle Inventory (Phase 1 Audit)
+## 4. Modal & Overlay Lifecycle Inventory (Phase 1 Audit + Phase 2A Hardening)
 
-| Element ID | Overlay Class | Open Trigger | Close Trigger | `active` Class | Inline `display` | `Esc` Key | Known Mismatch / Risk |
+| Element ID | Overlay Class | Open Trigger | Close Trigger | `active` Class | Inline `display` | `Esc` Key | Status / Notes |
 |---|---|---|---|---|---|---|---|
-| `#onboarding-add-account-modal` | `.modal-overlay.onboarding-modal-overlay` | `onboardingController.openWalletModal()` | `closeModal()`, close/cancel btn, backdrop, `Esc` | **Missing** | `none` ↔ `flex` | Yes (`window`) | **PROD-003**: `.modal-overlay` sets `visibility: hidden`; `.onboarding-modal-overlay` omits `visibility: visible`, making modal invisible (`getComputedStyle().visibility === 'hidden'`). |
-| `#tx-action-selector-modal` | `.modal-overlay.unified-action-overlay` | `app.openUnifiedTransactionSelector()` | `app.closeUnifiedTransactionSelector()`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | None observed. |
-| `#transaction-modal` | `.modal-overlay` | `app.openTransactionModal()` | `app.closeModal('transaction-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | `closeModal()` does not reset `document.body.style.overflow`. |
-| `#transaction-detail-modal` | `.modal-overlay` | `app.openTransactionDetail()` | `app.closeTransactionDetail()`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Uses dedicated closer rather than generic `closeModal()`. |
-| `#quick-edit-modal` | `.modal-overlay` | `app.openQuickEditModal()` | `app.closeModal('quick-edit-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | No `role="dialog"` / `aria-modal="true"`. |
-| `#add-wallet-modal` | `.modal-overlay` | `app.openAddWalletModal()` | `app.closeModal('add-wallet-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | No `role="dialog"` / `aria-modal="true"`. |
-| `#edit-wallet-modal` | `.modal-overlay` | `app.openEditWalletModal()` | `app.closeModal('edit-wallet-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | No `role="dialog"` / `aria-modal="true"`. |
-| `#log-emi-modal` | `.modal-overlay` | `app.openLogEmiModal()` | `app.closeModal('log-emi-modal')`, backdrop | Yes | CSS controlled | **No** | Omitted from `app.js` `Escape` handler list (`js/app.js:525`). |
-| `#color-picker-modal` | `.modal-overlay` | `app.openColorPicker()` | `app.closeModal('color-picker-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | No `role="dialog"`. |
-| `#pdf-modal` | `.modal-overlay` | `app.openPdfModal()` | Inline `classList.remove('active')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Inline DOM close instead of `app.closeModal('pdf-modal')`. |
-| `#category-manage-modal` | `.modal-overlay` | `app.openCategoryManageModal()` | `app.closeCategoryManageModal()`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Sets `document.body.style.overflow = 'hidden'`; Escape calls generic `closeModal()` which leaves `overflow: hidden` set! |
-| `#overall-budget-modal` | `.modal-overlay` | `app.openOverallBudgetModal()` | `app.closeOverallBudgetModal()`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Dedicated Esc branch clears `document.body.style.overflow`. |
-| `#conflict-resolution-modal` | `.modal-overlay` | `app.openConflictResolutionModal()` | `app.closeModal('conflict-resolution-modal')`, `resolveSyncConflict()` | Yes | `none` ↔ `flex` | **No** | Mixed inline `style.display='flex'` + `.active`; `closeModal()` removes `.active` but leaves inline `display: flex`. |
-| `#closing-wizard-modal` | `.closing-modal-backdrop` | `app.openClosingWizard()` | `app.closeClosingWizard()`, backdrop | Yes | CSS controlled | **No** | Separate backdrop class (`.closing-modal-backdrop`), omitted from `Escape` handler. |
-| `#budget-recovery-modal` | `.closing-modal-backdrop` | `app.openBudgetRecoveryModal()` | `app.closeBudgetRecoveryModal()`, backdrop | Yes | CSS controlled | **No** | **PROD-009**: Separate backdrop, fixed 3-col / 5-col grids (`.recovery-options-group`, `.recovery-country-row`), omitted from `Escape` handler. |
-| `#focus-overlay` | `.focus-overlay` | `app.openCountryExpansion()` / `openWalletFocus()` | `app.closeFocusOverlay()`, backdrop, `Esc` | Yes | `none` ↔ `flex` | Yes (`app.js`) | Uses 200ms timeout before `style.display = 'none'` and resets `body.style.overflow`. |
+| `#onboarding-add-account-modal` | `.modal-overlay.onboarding-modal-overlay` | `onboardingController.openWalletModal()` | Close/Cancel btn, backdrop, `Esc`, submit | Yes (Phase 2A) | `none` ↔ `flex` | Yes (`onboarding.js`) | **Fixed (PROD-003)**: Toggle `.active`, manage body scroll, focus restoration, single lifecycle binding. |
+| `#tx-action-selector-modal` | `.modal-overlay.unified-action-overlay` | `app.openUnifiedTransactionSelector()` | `app.closeUnifiedTransactionSelector()`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Verified. |
+| `#transaction-modal` | `.modal-overlay` | `app.openTransactionModal()` | `app.closeModal('transaction-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | `closeModal()` syncs body scroll & focus return. |
+| `#transaction-detail-modal` | `.modal-overlay` | `app.openTransactionDetail()` | `app.closeTransactionDetail()`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Syncs body scroll lock via `_syncBodyScrollLock()`. |
+| `#quick-edit-modal` | `.modal-overlay` | `app.openQuickEditModal()` | `app.closeModal('quick-edit-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Open minor a11y item: `role="dialog"` / `aria-modal="true"`. |
+| `#add-wallet-modal` | `.modal-overlay` | `app.openAddWalletModal()` | `app.closeModal('add-wallet-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Open minor a11y item: `role="dialog"` / `aria-modal="true"`. |
+| `#edit-wallet-modal` | `.modal-overlay` | `app.openEditWalletModal()` | `app.closeModal('edit-wallet-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Open minor a11y item: `role="dialog"` / `aria-modal="true"`. |
+| `#log-emi-modal` | `.modal-overlay` | `app.openLogEmiModal()` | `app.closeModal('log-emi-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`, Phase 2A) | **Fixed (Task E)**: Safe non-mutating Escape dismissal + body scroll/focus sync. |
+| `#color-picker-modal` | `.modal-overlay` | `app.openColorPicker()` | `app.closeModal('color-picker-modal')`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Open minor a11y item: `role="dialog"`. |
+| `#pdf-modal` | `.modal-overlay` | `app.openPdfModal()` | Close button, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Verified. |
+| `#category-manage-modal` | `.modal-overlay` | `app.openCategoryManageModal()` | `app.closeCategoryManageModal()`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`, Phase 2A) | **Fixed (Task E)**: Escape now calls `closeCategoryManageModal()`, clearing `body.style.overflow`. |
+| `#overall-budget-modal` | `.modal-overlay` | `app.openOverallBudgetModal()` | `app.closeOverallBudgetModal()`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`) | Uses `_syncBodyScrollLock()` + focus restore. |
+| `#conflict-resolution-modal` | `.modal-overlay` | `app.openConflictResolutionModal()` | `app.closeModal('conflict-resolution-modal')`, `resolveSyncConflict()` | Yes | `none` ↔ `flex` | **Blocked intentionally** | **Fixed (Task E)**: `closeModal()` resets `style.display = 'none'`; Escape blocked so sync conflicts cannot be dismissed silently. |
+| `#closing-wizard-modal` | `.closing-modal-backdrop` | `app.openClosingWizard()` | `app.closeClosingWizard()`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`, Phase 2A) | **Fixed (Task E)**: Safe non-mutating Escape dismissal (does not confirm month close). |
+| `#budget-recovery-modal` | `.closing-modal-backdrop` | `app.openBudgetRecoveryModal()` | `app.closeBudgetRecoveryModal()`, backdrop, `Esc` | Yes | CSS controlled | Yes (`app.js`, Phase 2A) | **Fixed (Task E)**: Escape dismisses modal cleanly while preserving persistent banner & unmutated state (**PROD-009** responsiveness open). |
+| `#focus-overlay` | `.focus-overlay` | `app.openCountryExpansion()` / `openWalletFocus()` | `app.closeFocusOverlay()`, backdrop, `Esc` | Yes | `none` ↔ `flex` | Yes (`app.js`) | Syncs body overflow via `_syncBodyScrollLock()`. |
 
 ### Architectural Takeaway on Modals
 There are three distinct modal mechanisms in the codebase:
@@ -65,3 +65,8 @@ There are three distinct modal mechanisms in the codebase:
 3. `.focus-overlay` + special overlays setting inline `style.display` alongside `.active`
 
 Do not rewrite modal architecture globally without regression coverage for all 16 overlays above. Any modal using `.modal-overlay` **must** manage `.active` (or explicitly override `visibility: visible`).
+
+## 5. Privacy-Safe Diagnostics (`appDiagnostics` + Settings → About)
+- Bounded in-memory event ring buffer (`window.appDiagnostics`, max 12 sanitized `{ at, source, code }` events) captures auth, sync, and logout error codes without external analytics beacons.
+- `app.buildDiagnosticsReport()` strictly allowlists environment, app version, viewport, navigator connectivity, Service Worker state, boolean/enum auth/onboarding/view/sync states, schema version, last confirmed sync timestamp, and sanitized error codes — marking unavailable fields literally `'unavailable'`.
+- Defense-in-depth regex redaction strips any accidental emails, UUIDs, JWTs, `sb_*` / `service_role` keys, or URL credential parameters, and omits wallet names, balances, transactions, and raw `localStorage`.

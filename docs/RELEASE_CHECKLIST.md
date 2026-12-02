@@ -25,6 +25,6 @@ Do **not** merge `test` into `main` or deploy production until every gate below 
 Because GitHub repository plan permissions vary (especially on private personal repos), configure branch rules manually in **GitHub Repository Settings → Branches / Rulesets**:
 1. Protect `main` (and optionally `test`):
    - Require a pull request before merging to `main`.
-   - Require status checks to pass before merging: select the `QA Quality Gate` job from `.github/workflows/qa.yml`.
+   - Require status checks to pass before merging: select **`Production Release Gate`** from `.github/workflows/qa.yml` (which enforces `RELEASE_GATE=1`, forbids expected failures and skipped tests). Keep `Development QA` enabled for `test` branch pushes/PRs.
    - Do **not** auto-merge or auto-deploy `main` from CI.
-2. Create an optional GitHub Environment `dev-integration` (protected/manual trigger or restricted branch `test`) holding secrets `EM_DEV_TEST_EMAIL` and `EM_DEV_TEST_PASSWORD` if running live dev Supabase integration tests in Actions. Never expose those secrets to `pull_request` workflows from forks.
+2. Create an optional GitHub Environment `dev-integration` (protected/manual trigger or `workflow_dispatch`) holding secrets `EM_DEV_TEST_EMAIL` and `EM_DEV_TEST_PASSWORD` (`REQUIRE_LIVE_INTEGRATION=1` fails closed if secrets are empty). Never expose those secrets to `pull_request` workflows from forks.

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { DEV_APP_STORAGE_PREFIX, markKnownBug } from '../fixtures/env.js';
+import { DEV_APP_STORAGE_PREFIX, runWithKnownDefect } from '../fixtures/env.js';
 import { createMockSupabaseBackend } from '../fixtures/supabase-mock.js';
 import { createStandardState } from '../fixtures/state-factories.js';
 import { attachConsoleGuard, loginViaUI, measureLayoutGeometry, navigateToView, revealPrivacyValues } from '../fixtures/app-helpers.js';
@@ -105,8 +105,6 @@ test.describe('Monthly Closing and Budget Recovery (Deterministic Clock)', () =>
     });
 
     test('@mobile PROD-009: budget recovery modal renders cleanly on 320px/360px/390px viewports without horizontal overflow or clipped controls', async ({ context, page }, testInfo) => {
-        markKnownBug(test, testInfo, 'PROD-009', '.recovery-options-group (3-col) and .recovery-country-row (5-col) lack mobile breakpoints, causing cramped/overflowing layout inside #budget-recovery-modal');
-
         await page.clock.install({ time: new Date('2026-12-05T10:00:00Z') });
         const guard = attachConsoleGuard(page);
         const state = createStandardState({
@@ -120,23 +118,32 @@ test.describe('Monthly Closing and Budget Recovery (Deterministic Clock)', () =>
         const backend = createMockSupabaseBackend({ initialCloudState: state });
         await backend.install(context);
 
-        await loginViaUI(page, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
-        await expect(page.locator('#budget-recovery-modal')).toHaveClass(/active/);
+        await runWithKnownDefect(
+            test,
+            testInfo,
+            'PROD-009',
+            '.recovery-options-group (3-col) and .recovery-country-row (5-col) lack mobile breakpoints, causing cramped/overflowing layout inside #budget-recovery-modal',
+            async () => {
+                await loginViaUI(page, 'qa-user@example.test', 'TestPassword123!', { expectDestination: 'app' });
+                await expect(page.locator('#budget-recovery-modal')).toHaveClass(/active/);
+                expect(guard.pageErrors).toEqual([]);
+            },
+            async () => {
+                for (const width of [320, 360, 390]) {
+                    await page.setViewportSize({ width, height: 740 });
+                    const geom = await measureLayoutGeometry(page, { containerSelector: '.budget-recovery-sheet' });
+                    expect(geom.docOverflow).toBeLessThanOrEqual(1);
+                    expect(geom.containerReport.overflowX).toBeLessThanOrEqual(1);
 
-        for (const width of [320, 360, 390]) {
-            await page.setViewportSize({ width, height: 740 });
-            const geom = await measureLayoutGeometry(page, { containerSelector: '.budget-recovery-sheet' });
-            expect(geom.docOverflow).toBeLessThanOrEqual(1);
-            expect(geom.containerReport.overflowX).toBeLessThanOrEqual(1);
+                    const bodyOverflowX = await page.locator('#budget-recovery-content').evaluate(el => el.scrollWidth - el.clientWidth);
+                    expect(bodyOverflowX).toBeLessThanOrEqual(1);
 
-            const bodyOverflowX = await page.locator('#budget-recovery-content').evaluate(el => el.scrollWidth - el.clientWidth);
-            expect(bodyOverflowX).toBeLessThanOrEqual(1);
-
-            const confirmBox = await page.locator('#btn-confirm-recovery').boundingBox();
-            expect(confirmBox).toBeTruthy();
-            expect(confirmBox.x + confirmBox.width).toBeLessThanOrEqual(width + 1);
-            expect(confirmBox.y + confirmBox.height).toBeLessThanOrEqual(740 + 1);
-        }
-        expect(guard.pageErrors).toEqual([]);
+                    const confirmBox = await page.locator('#btn-confirm-recovery').boundingBox();
+                    expect(confirmBox).toBeTruthy();
+                    expect(confirmBox.x + confirmBox.width).toBeLessThanOrEqual(width + 1);
+                    expect(confirmBox.y + confirmBox.height).toBeLessThanOrEqual(740 + 1);
+                }
+            }
+        );
     });
 });

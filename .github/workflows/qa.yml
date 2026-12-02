@@ -1,4 +1,4 @@
-name: QA Quality Gate
+name: Automated QA & Release Gate
 
 on:
   push:
@@ -10,15 +10,17 @@ on:
     branches:
       - test
       - main
+  workflow_dispatch:
 
 concurrency:
   group: qa-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  qa-deterministic:
-    name: QA Quality Gate
+  dev-qa:
+    name: Development QA
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.base_ref != 'main'
     timeout-minutes: 20
 
     steps:
@@ -38,7 +40,7 @@ jobs:
         run: npx playwright install --with-deps chromium firefox
 
       - name: Verify JS syntax
-        run: node --check js/*.js
+        run: node --check js/*.js scripts/*.mjs
 
       - name: Verify development build
         env:
@@ -58,19 +60,60 @@ jobs:
           BRANCH: test
         run: npm run build
 
-      - name: Run deployment & financial integrity suites
+      - name: Run deployment, mock-contract & financial integrity suites
         run: npm run qa:financial
 
-      - name: Run Playwright deterministic E2E suites
+      - name: Run deterministic Playwright E2E suite (temporary known failures permitted)
         env:
+          RELEASE_GATE: '0'
           QA_SKIP_BUILD: '1'
         run: npx playwright test
 
-      - name: Upload Playwright report & failure traces
+      - name: Upload Playwright QA report & traces
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-qa-artifacts
+          name: dev-qa-playwright-artifacts
+          retention-days: 14
+          path: |
+            playwright-report/
+            test-results/
+
+  prod-release-gate:
+    name: Production Release Gate
+    runs-on: ubuntu-latest
+    if: (github.event_name == 'pull_request' && github.base_ref == 'main') || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies cleanly from lockfile
+        run: npm ci
+
+      - name: Install Playwright browsers (Chromium & Firefox)
+        run: npx playwright install --with-deps chromium firefox
+
+      - name: Verify JS syntax
+        run: node --check js/*.js scripts/*.mjs
+
+      - name: Run strict deterministic production release gate
+        env:
+          RELEASE_GATE: '1'
+        run: npm run qa:release
+
+      - name: Upload Release Gate QA report & failure traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-release-gate-artifacts
           retention-days: 14
           path: |
             playwright-report/
@@ -79,8 +122,8 @@ jobs:
   live-dev-integration:
     name: Live Dev Supabase Integration (Opt-In)
     runs-on: ubuntu-latest
-    needs: qa-deterministic
-    # Never expose dev secrets to pull requests (especially forks); run manually or on trusted test branch pushes when environment secrets exist
+    needs: dev-qa
+    # Never expose dev secrets to pull requests (especially forks)
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/test'
     environment: dev-integration
     timeout-minutes: 10
@@ -97,11 +140,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Chromium for integration tests
+      - name: Install Chromium for live dev integration
         run: npx playwright install --with-deps chromium
 
-      - name: Run opt-in development Supabase integration tests
+      - name: Run mandatory live dev Supabase integration check (sanitized artifacts)
         env:
           EM_DEV_TEST_EMAIL: ${{ secrets.EM_DEV_TEST_EMAIL }}
           EM_DEV_TEST_PASSWORD: ${{ secrets.EM_DEV_TEST_PASSWORD }}
+          EM_DEV_TEST_EMAIL_SECONDARY: ${{ secrets.EM_DEV_TEST_EMAIL_SECONDARY }}
+          EM_DEV_TEST_PASSWORD_SECONDARY: ${{ secrets.EM_DEV_TEST_PASSWORD_SECONDARY }}
+          REQUIRE_LIVE_INTEGRATION: '1'
         run: npm run test:integration

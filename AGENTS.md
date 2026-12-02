@@ -36,7 +36,7 @@ Expense Manager is a static, zero-framework PWA deployed on Netlify with client-
 2. **Fail-Closed Validation**: Reject non-finite, zero/negative (where disallowed), excessive precision (more than `fractionDigits`), invalid Gregorian dates (`getTransactionUtcDay`), and closed-month mutations before state changes occur.
 3. **Rollback & Atomicity**: Mutations in `StorageManager.runExclusive()` must persist cleanly or roll back in-memory state with history getters and budget accessors intact (`rollbackState()`).
 4. **Loan Isolation**: Only transactions explicitly flagged with `isLoanPayment === true || subType === 'loan_emi'` with `principalReduction` metadata may alter `loanConfig`.
-5. **Sync Safety & Account Isolation**: Never overwrite genuinely pending local changes (`localRev > lastConfirmedCloudRevision`) silently; preserve conflict stash/backups; isolate localStorage by active `storageKey` and user session (`currentUserId`); never write uncompleted onboarding drafts to Supabase.
+5. **Sync Safety & Account Isolation**: Distinguish genuine local pending edits (`pendingSync` / verified unconfirmed mutations) from default or migration state (`localRev > lastConfirmedCloudRevision` alone does not prove a user mutation occurred); verify cloud preconditions with `.maybeSingle()` and fail closed on fetch/write errors; never overwrite unconfirmed remote or local edits silently (require explicit conflict resolution and preserve archival conflict backups); isolate localStorage keys by active `storageKey` and `currentUserId`; clear transient session/modal/search state on logout; and never write incomplete onboarding drafts to Supabase before explicit launch confirmation.
 
 ## 4. Visual Identity & Responsive Design
 
