@@ -303,12 +303,43 @@
                 </form>
 
                 <div class="text-center mt-3">
-                    <span class="resend-link" onclick="supabaseClient.handleRequestNewLink()">Request a new recovery
-                        link</span>
+                    <button type="button" class="resend-link recovery-link-button" onclick="supabaseClient.handleRequestNewLink()">Request a new recovery link</button>
                 </div>
             </div>
         </div>
     </div>
+
+    <dialog id="logout-dialog" class="onboarding-modal-card account-lifecycle-dialog"
+        aria-labelledby="logout-title" oncancel="event.preventDefault()">
+        <div class="onboarding-modal-header"><h2 id="logout-title" class="onboarding-modal-title">Sign out</h2></div>
+        <div class="onboarding-modal-body"><p id="logout-status" role="status"></p></div>
+        <div class="onboarding-modal-footer">
+            <button type="button" id="logout-retry" class="btn btn-primary" disabled>Retry sign out</button>
+        </div>
+    </dialog>
+
+    <dialog id="onboarding-exit-dialog" class="onboarding-modal-card account-lifecycle-dialog"
+        aria-labelledby="onboarding-exit-title" aria-describedby="onboarding-exit-description"
+        oncancel="event.preventDefault(); onboardingController.cancelExit()">
+        <div class="onboarding-modal-header"><h2 id="onboarding-exit-title" class="onboarding-modal-title"></h2></div>
+        <div class="onboarding-modal-body">
+            <p id="onboarding-exit-description"></p>
+            <p id="onboarding-exit-status" class="onboarding-modal-error" role="status"></p>
+            <div id="onboarding-exit-actions" class="onboarding-exit-actions">
+                <button type="button" class="btn btn-primary" onclick="onboardingController.saveAndExit()">Save &amp; exit</button>
+                <p>Keep your progress and resume the next time you sign in on this device.</p>
+                <button type="button" class="btn btn-secondary text-danger"
+                    onclick="onboardingController.showExitConfirmation(true)">Discard &amp; exit</button>
+                <p>Erase your incomplete setup and start fresh the next time you sign in.</p>
+            </div>
+        </div>
+        <div class="onboarding-modal-footer">
+            <button type="button" id="onboarding-exit-cancel" class="btn btn-secondary"
+                onclick="onboardingController.cancelExit()">Continue setup</button>
+            <button type="button" id="onboarding-confirm-discard" class="btn btn-secondary text-danger" hidden
+                onclick="onboardingController.discardAndExit()">Discard &amp; sign out</button>
+        </div>
+    </dialog>
 
     <!-- Cloud Synchronization Error Screen -->
     <div id="sync-error-screen" class="auth-viewport" style="display: none;">
@@ -389,6 +420,10 @@
                             <div class="onboarding-progress-bar" id="onboarding-progress-fill" style="width: 25%;">
                             </div>
                         </div>
+                        <button type="button" id="onboarding-exit-btn" class="btn btn-secondary onboarding-exit-btn"
+                            onclick="onboardingController.openExitDialog()">
+                            <i data-lucide="log-out" aria-hidden="true"></i><span>Exit setup</span>
+                        </button>
                         <div class="onboarding-title-row">
                             <div>
                                 <div class="onboarding-step-pill onboarding-step-pill-mobile"

@@ -90,17 +90,14 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 ### PROD-011 — Onboarding exit and draft management
 
 - **Priority:** P1
-- **Status:** Open for Phase 2B.2.
-- Every onboarding step must offer **Save & exit**, **Discard & exit**, and **Continue setup**.
-- **Save & exit** preserves the authenticated user's incomplete local draft, safely ends the session, and resumes the saved step at next login.
-- **Discard & exit** explicitly confirms deletion, removes only the current user's incomplete onboarding configuration from local storage and Supabase if present, prevents stale writes from recreating it, and safely ends the session. Next login starts at Step 1.
-- The registered authentication account, established financial records, and other users' data must remain intact. Cloud deletion requires authorization and verification. If it requires a database change, prepare a narrowly scoped development migration or protected operation for review. Keep RLS intact and obtain owner approval before any production SQL.
-- Report deletion failures as failures and keep **Continue setup** available when the user elects to stay.
+- **Status:** Application and mock coverage implemented in Phase 2B.2. Live cloud discard is **BLOCKED** pending development migration and authorization verification.
+- Every step offers **Exit setup**. **Save & exit** stores the current account's draft and step on this device. **Discard & exit** requires separate confirmation and a verified cloud response before local cleanup.
+- The RPC checks the authenticated account, locks its row, and rejects completed, financial, or ambiguous snapshots. Local cleanup preserves recovery backups, protects other accounts, and invalidates stale wizard work. An unresolved SDK logout leaves a retry prompt, and a verified local logout reports any server revocation failure separately.
+- **Development owner action:** In the development Supabase project `nyetklojxqnawdtrrhma`, confirm that `public.app_state` uses a unique UUID `user_id` and JSONB `state`. Review and apply [the discard migration](../supabase/migrations/202612020001_discard_onboarding_draft.sql) with a database role that can access the table. Check function ownership, authenticated-only execution, and existing direct table policies. Phase 2B.3 should use disposable development accounts to verify eligible deletion, missing rows, rejection of anonymous and mismatched callers, protection of established rows, and completion racing discard. This migration has not been applied or verified against live Supabase.
 
 ### Outstanding Phase 2A review
 
-- Make password-recovery cleanup exception-safe and cover the complete password-reset flow.
-- Handle returned logout errors and verify the persisted session clears.
+- Verify live development SMTP delivery and password recovery links. Phase 2B.2 covered the recovery flow and persisted logout with mocks.
 - Verify real account isolation using live development Supabase RLS tests.
 - Strictly allowlist diagnostic sources and error codes. Include a reliable build identifier.
 - Check JavaScript syntax per file in CI.

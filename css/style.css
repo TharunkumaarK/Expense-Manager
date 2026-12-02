@@ -14145,3 +14145,53 @@ body:has(#onboarding-screen:not([style*="display: none"])) #app-content {
         background: var(--control-hover);
     }
 }
+
+.onboarding-exit-btn {
+    display: flex;
+    margin: 0.75rem 0 0.25rem auto;
+    min-height: 44px;
+}
+
+.account-lifecycle-dialog {
+    inset: 0;
+    margin: auto;
+    padding: 0;
+    width: min(30rem, calc(100% - 2rem));
+    max-height: calc(100dvh - 2rem);
+    color: var(--text-main);
+    font-family: inherit;
+}
+
+.account-lifecycle-dialog:not([open]),
+.account-lifecycle-dialog [hidden] {
+    display: none;
+}
+
+.account-lifecycle-dialog::backdrop {
+    background: rgb(0 0 0 / 70%);
+}
+
+body:has(.account-lifecycle-dialog[open]) {
+    overflow: hidden;
+}
+
+.account-lifecycle-dialog .onboarding-modal-footer {
+    flex-wrap: wrap;
+}
+
+.onboarding-exit-actions {
+    display: grid;
+    justify-items: start;
+    gap: 0.5rem;
+}
+
+.onboarding-exit-actions p {
+    margin: 0 0 0.5rem;
+    color: var(--text-faint);
+}
+
+.recovery-link-button {
+    background: transparent;
+    border: 0;
+    font: inherit;
+}

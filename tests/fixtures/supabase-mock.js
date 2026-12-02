@@ -383,6 +383,40 @@ export function createMockSupabaseBackend({
                 return { status: 204, headers: {}, body: '' };
             }
 
+            if (url.pathname === '/rest/v1/rpc/discard_onboarding_draft' && method === 'POST') {
+                const auth = parseBearerUser(normHeaders.authorization);
+                const response = (status, data) => ({
+                    status, headers: { 'content-type': 'application/json' }, body: JSON.stringify(data)
+                });
+                if (!auth || auth.expired || auth.userId !== body?.expected_user_id) {
+                    return response(403, { code: '42501', message: 'Account does not match the authenticated session' });
+                }
+                await backend.beforeDiscard?.(auth.userId);
+                const state = appStateRows.get(auth.userId)?.state;
+                if (!state) return response(200, 'absent');
+                const draftFields = new Set([
+                    'schemaVersion', 'revision', 'currentMonthKey', 'jpTotalBudget', 'inTotalBudget',
+                    'preferences', 'budgets', 'wallets', 'categories', 'loanConfig', 'transactions',
+                    'closedMonths', 'reportSnapshots', 'userProfile', 'regionalPreferences',
+                    'privacyPreferences', 'history', '_updatedAt',
+                    'jpBudgetRolloverEnabled', 'inBudgetRolloverEnabled'
+                ]);
+                const empty = (value, expected) => JSON.stringify(value) === expected;
+                if (state.schemaVersion !== 3 || typeof state.revision !== 'number' ||
+                    (state.currentMonthKey !== undefined && state.currentMonthKey !== '') ||
+                    state.preferences?.onboardingCompleted !== false || state.preferences.draftSaved !== true ||
+                    !state.wallets || Array.isArray(state.wallets) || typeof state.wallets !== 'object' ||
+                    !empty(state.transactions, '[]') || !empty(state.closedMonths, '{}') ||
+                    (state.history !== undefined && !empty(state.history, '[]')) ||
+                    (state.reportSnapshots !== undefined && !empty(state.reportSnapshots, '{}')) ||
+                    (state.loanConfig?.duesPaid !== undefined && state.loanConfig.duesPaid !== 0) ||
+                    Object.keys(state).some(key => !draftFields.has(key))) {
+                    return response(200, 'protected');
+                }
+                appStateRows.delete(auth.userId);
+                return response(200, 'deleted');
+            }
+
             // 6. PostgREST /rest/v1/app_state with strict ownership & PostgREST response fidelity
             if (url.pathname === '/rest/v1/app_state') {
                 const auth = parseBearerUser(normHeaders.authorization);

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { DEV_SUPABASE_URL, PROD_PROJECT_REF } from '../fixtures/env.js';
 import { createMockSupabaseBackend, createMockJwt } from '../fixtures/supabase-mock.js';
 import { createStandardState } from '../fixtures/state-factories.js';
-import { attachConsoleGuard, loginViaUI, navigateToView } from '../fixtures/app-helpers.js';
+import { attachConsoleGuard, loginViaUI, navigateToView, openTransactionForm } from '../fixtures/app-helpers.js';
 
 test.describe('Authentication and Environment Isolation', () => {
     test('@smoke @cross-browser blocks unauthorized access and exposes dev config only', async ({ page }) => {
@@ -167,7 +167,7 @@ test.describe('Authentication and Environment Isolation', () => {
         await page.click('#auth-forgot-link');
 
         await expect(page.locator('#auth-error')).toBeVisible();
-        await expect(page.locator('#auth-error')).toContainText(/password reset link sent/i);
+        await expect(page.locator('#auth-error')).toContainText(/if an account exists.*password reset link/i);
 
         // Simulated recovery URL fragment with valid token triggers reset screen
         const token = createMockJwt({ email: 'qa-user@example.test' });
@@ -242,4 +242,117 @@ test.describe('Authentication and Environment Isolation', () => {
         await expect(page.locator('#sync-error-screen')).toBeHidden();
         expect(guard.pageErrors).toEqual([]);
     });
+});
+
+const AUTH_EMAIL = 'qa-user@example.test';
+const AUTH_PASSWORD = 'TestPassword123!';
+
+async function signOutFromSettings(page) {
+    await navigateToView(page, 'settings-view');
+    await page.locator('#settings-view button:has-text("Sign Out")').first().click();
+}
+
+for (const throws of [false, true]) {
+    test(`logout verifies persisted state after a ${throws ? 'thrown' : 'returned'} SDK error and retries safely`, async ({ context, page }) => {
+        const backend = createMockSupabaseBackend({ initialCloudState: createStandardState() });
+        await backend.install(context);
+        await loginViaUI(page, AUTH_EMAIL, AUTH_PASSWORD);
+        await page.evaluate(shouldThrow => {
+            const controller = window.supabaseClient;
+            const auth = controller.client.auth;
+            const realSignOut = auth.signOut.bind(auth);
+            auth.signOut = async () => {
+                const first = controller.handleLogout();
+                window.logoutCoalesced = first === controller.handleLogout();
+                auth.signOut = realSignOut;
+                if (shouldThrow) throw new Error('injected SDK exception');
+                return { error: { code: 'SDK_FAILURE' } };
+            };
+        }, throws);
+        await signOutFromSettings(page);
+        await expect(page.locator('#logout-status')).toContainText('Sign-out could not be confirmed');
+        expect(await page.evaluate(() => window.logoutCoalesced)).toBe(true);
+        await expect(page.locator('#auth-screen')).toBeHidden();
+        await page.getByRole('button', { name: 'Retry sign out' }).click();
+        await expect(page.locator('#auth-screen')).toBeVisible();
+        await expect(page.locator('#logout-dialog')).toBeHidden();
+        expect(await page.evaluate(async () => (await window.supabaseClient.client.auth.getSession()).data.session)).toBeNull();
+        const requests = backend.requests.filter(request => request.pathname === '/auth/v1/logout');
+        expect(requests).toHaveLength(1);
+        expect(new URLSearchParams(requests[0].search).get('scope')).toBe('local');
+        await page.reload();
+        await expect(page.locator('#auth-screen')).toBeVisible();
+        await expect(page.locator('#app-content')).toBeHidden();
+    });
+}
+
+test('local logout with failed server revocation preserves pending financial edits across reload', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend({ initialCloudState: createStandardState() });
+    await backend.install(context);
+    await loginViaUI(page, AUTH_EMAIL, AUTH_PASSWORD);
+    backend.offline = true;
+    await openTransactionForm(page, 'expense');
+    await page.selectOption('#tx-wallet', 'Cash');
+    await page.fill('#tx-amount', '500');
+    await page.fill('#tx-note', 'Pending through logout');
+    await page.click('#tx-submit-btn');
+    await expect(page.locator('#recent-transactions-list')).toContainText('Pending through logout');
+    await signOutFromSettings(page);
+    await expect(page.locator('#auth-screen')).toBeVisible();
+    await expect(page.locator('#auth-error')).toContainText('server could not confirm session revocation');
+    expect(await page.evaluate(async () => (await window.supabaseClient.client.auth.getSession()).data.session)).toBeNull();
+    await page.reload();
+    await expect(page.locator('#auth-screen')).toBeVisible();
+    backend.offline = false;
+    await loginViaUI(page, AUTH_EMAIL, AUTH_PASSWORD);
+    await expect(page.locator('#recent-transactions-list')).toContainText('Pending through logout');
+    await expect.poll(() => backend.getCloudState().transactions.map(tx => tx.note)).toContain('Pending through logout');
+});
+
+test('recovery exceptions restore controls and a completed reset can sign in with the updated password', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend({ initialCloudState: createStandardState() });
+    await backend.install(context);
+    await page.goto('/');
+    await page.fill('#auth-email', AUTH_EMAIL);
+    await page.evaluate(() => {
+        const auth = window.supabaseClient.client.auth;
+        const recover = auth.resetPasswordForEmail.bind(auth);
+        auth.resetPasswordForEmail = async () => {
+            auth.resetPasswordForEmail = recover;
+            throw new Error('injected recovery network exception');
+        };
+    });
+    await page.click('#auth-forgot-link');
+    await expect(page.locator('#auth-error')).toContainText('Could not request a recovery link');
+    await expect(page.locator('#auth-btn')).toBeEnabled();
+    await expect(page.locator('#auth-btn-label')).toHaveText('Sign In');
+    await page.click('#auth-forgot-link');
+    await expect(page.locator('#auth-error')).toContainText('If an account exists');
+
+    const token = createMockJwt({ email: AUTH_EMAIL });
+    await page.goto('about:blank');
+    await page.goto(`/#access_token=${token}&expires_in=3600&refresh_token=r&token_type=bearer&type=recovery`);
+    await expect(page.locator('#reset-password-screen')).toBeVisible();
+    await page.fill('#reset-new-password', 'Replacement123!');
+    await page.fill('#reset-confirm-password', 'Different123!');
+    await page.locator('#reset-btn').click();
+    await expect(page.locator('#reset-error-msg')).toContainText('Passwords do not match');
+    await page.fill('#reset-confirm-password', 'Replacement123!');
+    await page.evaluate(() => {
+        const auth = window.supabaseClient.client.auth;
+        const update = auth.updateUser.bind(auth);
+        auth.updateUser = async () => {
+            auth.updateUser = update;
+            throw new Error('injected password update failure');
+        };
+    });
+    await page.locator('#reset-btn').click();
+    await expect(page.locator('#reset-error-msg')).toContainText('Please try again');
+    await expect(page.locator('#reset-btn')).toBeEnabled();
+    await page.locator('#reset-btn').click();
+    await expect(page.locator('#reset-success-msg')).toBeVisible();
+    await expect(page.locator('#app-content')).toBeVisible();
+    await signOutFromSettings(page);
+    await expect(page.locator('#auth-screen')).toBeVisible();
+    await loginViaUI(page, AUTH_EMAIL, 'Replacement123!');
 });

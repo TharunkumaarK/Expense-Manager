@@ -197,3 +197,274 @@ test.describe('Onboarding Wizard and Account Customization', () => {
         expect(guard.pageErrors).toEqual([]);
     });
 });
+
+const SETUP_EMAIL = 'qa-user@example.test';
+const SETUP_PASSWORD = 'TestPassword123!';
+const SETUP_USER = '11111111-1111-4111-8111-111111111111';
+const OTHER_USER = '33333333-3333-4333-8333-333333333333';
+const draftKey = `${DEV_APP_STORAGE_PREFIX}_${SETUP_USER}`;
+const rpcPath = '/rest/v1/rpc/discard_onboarding_draft';
+
+async function openExit(page) {
+    await page.getByRole('button', { name: 'Exit setup' }).click();
+    await expect(page.getByRole('dialog', { name: 'Leave account setup?' })).toBeVisible();
+}
+
+async function confirmDiscard(page) {
+    await openExit(page);
+    await page.getByRole('button', { name: 'Discard & exit' }).click();
+    await expect(page.getByRole('dialog', { name: 'Discard setup progress?' })).toBeVisible();
+}
+
+function cloudDraft() {
+    return {
+        schemaVersion: 3, revision: 4, currentMonthKey: '', closedMonths: {}, transactions: [],
+        wallets: { Cash: { id: 'Cash', type: 'cash', region: 'JP', balance: 700, currency: '¥' } },
+        preferences: { onboardingCompleted: false, onboardingStep: 2, draftSaved: true, activeCountries: ['JP'] }
+    };
+}
+
+test('@mobile every setup step offers exit, cancellation preserves the draft, and save resumes only the same account', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend();
+    backend.addUser({ id: OTHER_USER, email: 'other@example.test', password: SETUP_PASSWORD });
+    await backend.install(context);
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await page.setViewportSize({ width: 320, height: 650 });
+    await page.locator('.onboarding-country-card', { hasText: 'India' }).click();
+    for (let step = 1; step <= 4; step++) {
+        if (step === 2) await page.locator('.onboarding-budget-card', { hasText: 'Japan Monthly Budget' }).locator('input[type="number"]').fill('71000');
+        if (step === 3) await page.locator('.onboarding-balance-input[data-wallet-id="Salary Account"]').fill('654321');
+        await openExit(page);
+        const before = await page.evaluate(key => localStorage.getItem(key), draftKey);
+        const box = await page.locator('#onboarding-exit-dialog').boundingBox();
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(320);
+        expect(box.y + box.height).toBeLessThanOrEqual(650);
+        await page.getByRole('button', { name: 'Continue setup' }).click();
+        await expect(page.locator('#onboarding-exit-dialog')).toBeHidden();
+        expect(await page.evaluate(key => localStorage.getItem(key), draftKey)).toBe(before);
+        if (step < 4) await page.locator('#onboarding-next-btn').click();
+    }
+
+    await confirmDiscard(page);
+    for (const width of [320, 360, 390, 430, 768, 1280]) {
+        await page.setViewportSize({ width, height: 650 });
+        const confirmation = await page.getByRole('button', { name: 'Discard & sign out' }).boundingBox();
+        expect(confirmation.x).toBeGreaterThanOrEqual(0);
+        expect(confirmation.x + confirmation.width).toBeLessThanOrEqual(width);
+        expect(confirmation.y + confirmation.height).toBeLessThanOrEqual(650);
+    }
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Leave account setup?' })).toBeVisible();
+    expect(backend.requests.filter(request => request.pathname === rpcPath)).toHaveLength(0);
+    await page.getByRole('button', { name: 'Save & exit' }).click();
+    await expect(page.locator('#auth-screen')).toBeVisible();
+    await loginViaUI(page, 'other@example.test', SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await expect(page.locator('#onboarding-step-title')).toHaveText('Select Countries');
+    await expect(page.locator('.onboarding-country-card', { hasText: 'India' })).not.toHaveClass(/selected/);
+    await openExit(page);
+    await page.getByRole('button', { name: 'Save & exit' }).click();
+    await expect(page.locator('#auth-screen')).toBeVisible();
+
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await expect(page.locator('#onboarding-step-title')).toContainText(/Loan|Review|Summary/i);
+    await page.locator('#onboarding-back-btn').click();
+    await expect(page.locator('.onboarding-balance-input[data-wallet-id="Salary Account"]')).toHaveValue('654321');
+    await page.locator('#onboarding-back-btn').click();
+    await expect(page.locator('.onboarding-budget-card', { hasText: 'Japan Monthly Budget' }).locator('input[type="number"]')).toHaveValue('71000');
+    expect(backend.requests.filter(request => request.pathname === '/rest/v1/app_state' && request.method !== 'GET')).toHaveLength(0);
+});
+
+for (const withCloudRow of [true, false]) {
+    test(`discard removes only the verified setup and restarts at step 1 (${withCloudRow ? 'cloud draft' : 'no cloud row'})`, async ({ context, page }) => {
+        const backend = createMockSupabaseBackend({ initialCloudState: withCloudRow ? cloudDraft() : null });
+        backend.addUser({ id: OTHER_USER, email: 'other@example.test', password: SETUP_PASSWORD, cloudState: cloudDraft() });
+        await backend.install(context);
+        await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+        if (!withCloudRow) await page.locator('#onboarding-next-btn').click();
+        await page.evaluate(key => {
+            localStorage.setItem(`${key}_backup_manual`, 'keep');
+            localStorage.setItem('other-key', 'keep');
+        }, draftKey);
+        await confirmDiscard(page);
+        await page.getByRole('button', { name: 'Discard & sign out' }).click();
+        await expect(page.locator('#auth-screen')).toBeVisible();
+        expect(backend.getCloudState()).toBeNull();
+        expect(backend.getCloudState(OTHER_USER)).toEqual(cloudDraft());
+        expect(await page.evaluate(key => [
+            localStorage.getItem(key), localStorage.getItem(`${key}_sync_meta`),
+            localStorage.getItem(`${key}_backup_manual`), localStorage.getItem('other-key')
+        ], draftKey)).toEqual([null, null, 'keep', 'keep']);
+        await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+        await expect(page.locator('#onboarding-step-title')).toHaveText('Select Countries');
+    });
+}
+
+test('discard preserves local data after RPC errors and protects a cloud row that completes during the request', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend();
+    await backend.install(context);
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await page.locator('#onboarding-next-btn').click();
+    const before = await page.evaluate(key => localStorage.getItem(key), draftKey);
+    await confirmDiscard(page);
+    backend.failRestWithStatus = 403;
+    const discard = page.getByRole('button', { name: 'Discard & sign out' });
+    await discard.click();
+    await expect(page.locator('#onboarding-exit-status')).toContainText('Your local draft was kept');
+    expect(await page.evaluate(key => localStorage.getItem(key), draftKey)).toBe(before);
+    await expect(page.locator('#auth-screen')).toBeHidden();
+
+    backend.failRestWithStatus = null;
+    backend.setCloudState(SETUP_USER, cloudDraft());
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    backend.beforeDiscard = () => { started.resolve(); return release.promise; };
+    try {
+        await discard.click();
+        await started.promise;
+        await expect(discard).toBeDisabled();
+        const completed = cloudDraft();
+        completed.preferences.onboardingCompleted = true;
+        backend.setCloudState(SETUP_USER, completed);
+        release.resolve();
+        await expect(page.locator('#onboarding-exit-status')).toContainText('Online records are established');
+        expect(backend.getCloudState()).toEqual(completed);
+        expect(await page.evaluate(key => localStorage.getItem(key), draftKey)).toBe(before);
+        expect(backend.requests.filter(request => request.pathname === rpcPath)).toHaveLength(2);
+    } finally {
+        release.resolve();
+    }
+});
+
+test('a stale wizard tab cannot save setup after another tab discards it', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend();
+    await backend.install(context);
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    const stale = await context.newPage();
+    await stale.goto('/');
+    await expect(stale.locator('#onboarding-screen')).toBeVisible();
+
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    backend.beforeDiscard = () => { started.resolve(); return release.promise; };
+    try {
+        await confirmDiscard(page);
+        await page.getByRole('button', { name: 'Discard & sign out' }).click();
+        await started.promise;
+        await openExit(stale);
+        await stale.getByRole('button', { name: 'Save & exit' }).click();
+        release.resolve();
+        await expect(page.locator('#auth-screen')).toBeVisible();
+        await expect(stale.locator('#auth-screen')).toBeVisible();
+        expect(await page.evaluate(key => localStorage.getItem(key), draftKey)).toBeNull();
+        expect(backend.getCloudState()).toBeNull();
+    } finally {
+        release.resolve();
+    }
+});
+
+test('offline discard keeps the draft and local cleanup and logout failures can be retried independently', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend({ initialCloudState: cloudDraft() });
+    await backend.install(context);
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await confirmDiscard(page);
+    const discard = page.getByRole('button', { name: 'Discard & sign out' });
+    const requests = () => backend.requests.filter(request => request.pathname === rpcPath);
+    await context.setOffline(true);
+    await discard.click();
+    await expect(page.locator('#onboarding-exit-status')).toContainText('Connect to the internet');
+    expect(requests()).toHaveLength(0);
+    expect(backend.getCloudState()).toEqual(cloudDraft());
+
+    await context.setOffline(false);
+    await page.evaluate(key => {
+        const remove = Storage.prototype.removeItem;
+        Storage.prototype.removeItem = function (name) {
+            if (name === key) {
+                Storage.prototype.removeItem = remove;
+                throw new Error('injected local cleanup failure');
+            }
+            return remove.call(this, name);
+        };
+    }, draftKey);
+    await discard.click();
+    await expect(page.locator('#onboarding-exit-status')).toContainText('Online setup was cleared, but local cleanup failed');
+    expect(backend.getCloudState()).toBeNull();
+    expect(await page.evaluate(key => localStorage.getItem(key), draftKey)).not.toBeNull();
+
+    await page.evaluate(() => {
+        const auth = window.supabaseClient.client.auth;
+        const signOut = auth.signOut.bind(auth);
+        auth.signOut = async () => {
+            auth.signOut = signOut;
+            return { error: { code: 'INJECTED_LOGOUT_ERROR' } };
+        };
+    });
+    await discard.click();
+    await expect(page.locator('#logout-status')).toContainText('Setup was discarded. Sign-out could not be confirmed');
+    expect(await page.evaluate(key => localStorage.getItem(key), draftKey)).toBeNull();
+    const beforeLogoutRetry = requests().length;
+    await page.getByRole('button', { name: 'Retry sign out' }).click();
+    await expect(page.locator('#auth-screen')).toBeVisible();
+    expect(requests()).toHaveLength(beforeLogoutRetry);
+    expect(backend.getCloudState()).toBeNull();
+});
+
+test('save and exit reports a local persistence failure and leaves setup open', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend();
+    await backend.install(context);
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await openExit(page);
+    await page.evaluate(key => {
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+            if (name === key) {
+                Storage.prototype.setItem = set;
+                throw new Error('injected disk failure');
+            }
+            return set.call(this, name, value);
+        };
+    }, draftKey);
+    await page.getByRole('button', { name: 'Save & exit' }).click();
+    await expect(page.locator('#onboarding-exit-status')).toContainText('Setup could not be saved');
+    await expect(page.locator('#auth-screen')).toBeHidden();
+    expect(backend.requests.filter(request => request.pathname === '/auth/v1/logout')).toHaveLength(0);
+    await page.getByRole('button', { name: 'Save & exit' }).click();
+    await expect(page.locator('#auth-screen')).toBeVisible();
+});
+
+test('a saved local draft resumes when its verified incomplete cloud base is unchanged', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend({ initialCloudState: cloudDraft() });
+    await backend.install(context);
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await page.locator('#onboarding-next-btn').click();
+    await page.locator('.onboarding-balance-input[data-wallet-id="Cash"]').fill('3210');
+    await openExit(page);
+    await page.getByRole('button', { name: 'Save & exit' }).click();
+    await expect(page.locator('#auth-screen')).toBeVisible();
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    await expect(page.locator('.onboarding-balance-input[data-wallet-id="Cash"]')).toHaveValue('3210');
+    expect(backend.getCloudState()).toEqual(cloudDraft());
+});
+
+test('an interrupted launch remains protected and its saved setup can sign out', async ({ context, page }) => {
+    const backend = createMockSupabaseBackend();
+    await backend.install(context);
+    await loginViaUI(page, SETUP_EMAIL, SETUP_PASSWORD, { expectDestination: 'onboarding' });
+    const next = page.locator('#onboarding-next-btn');
+    for (let step = 1; step <= 3; step++) await next.click();
+    backend.failRestWithStatus = 503;
+    await next.click();
+    await expect(next).toHaveText(/Retry Cloud Sync/);
+    const saved = await page.evaluate(key => localStorage.getItem(key), draftKey);
+    expect(JSON.parse(saved).preferences.onboardingCompleted).toBe(true);
+
+    await confirmDiscard(page);
+    await page.getByRole('button', { name: 'Discard & sign out' }).click();
+    await expect(page.locator('#onboarding-exit-status')).toContainText('Your data was preserved');
+    expect(backend.requests.filter(request => request.pathname === rpcPath)).toHaveLength(0);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: 'Save & exit' }).click();
+    await expect(page.locator('#auth-screen')).toBeVisible();
+    expect(await page.evaluate(key => localStorage.getItem(key), draftKey)).toBe(saved);
+});

@@ -152,3 +152,27 @@ assertTest('Supabase mock contract: account ownership isolation, auth failure, r
     const netFail = await clientA.from('app_state').select('state').eq('user_id', USER_A).maybeSingle();
     assert.ok(netFail.error);
 });
+
+assertTest('draft discard RPC matches authenticated owner and protects ambiguous or established data', async () => {
+    const draft = {
+        schemaVersion: 3, revision: 4, transactions: [], closedMonths: {}, wallets: {},
+        preferences: { onboardingCompleted: false, draftSaved: true }
+    };
+    const backend = createMockSupabaseBackend({ userId: USER_A, initialCloudState: draft });
+    backend.setCloudState(USER_B, draft);
+    const client = makeAuthedClient(backend, { userId: USER_A, email: 'qa-user@example.test' });
+    const discard = expected_user_id => client.rpc('discard_onboarding_draft', { expected_user_id });
+    assert.equal((await discard(USER_B)).error.code, '42501');
+    assert.deepEqual(backend.getCloudState(USER_B), draft);
+
+    const withTransactions = { ...draft, transactions: [{ id: 'pending-financial-record' }] };
+    backend.setCloudState(USER_A, withTransactions);
+    assert.equal((await discard(USER_A)).data, 'protected');
+    assert.deepEqual(backend.getCloudState(USER_A), withTransactions);
+    backend.setCloudState(USER_A, { ...draft, unknownHistory: [] });
+    assert.equal((await discard(USER_A)).data, 'protected');
+    backend.setCloudState(USER_A, draft);
+    assert.equal((await discard(USER_A)).data, 'deleted');
+    assert.equal((await discard(USER_A)).data, 'absent');
+    assert.deepEqual(backend.getCloudState(USER_B), draft);
+});

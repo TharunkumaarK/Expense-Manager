@@ -78,3 +78,4 @@ See `docs/` for architecture (`docs/ARCHITECTURE.md`), financial invariants (`do
 - Prioritize correctness, financial integrity, and security over minimizing token consumption when they conflict.
 - Report changed files, actual test results, unresolved blockers, and necessary owner actions concisely.
 - Stop when the defined acceptance criteria are satisfied. Do not initiate additional optimization cycles.
+- Before declaring implementation complete, inspect the final Git diff against the starting commit. Verify that no previously implemented safeguards, regression tests, or required functionality were accidentally reverted during subsequent debugging.

@@ -89,7 +89,19 @@ const appDiagnostics = {
 window.appDiagnostics = appDiagnostics;
 
 const supabaseClient = {
-    client: window.supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.publishableKey),
+    client: window.supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.publishableKey, {
+        global: {
+            fetch(input, options) {
+                const url = new URL(input instanceof Request ? input.url : input);
+                if (url.pathname === '/auth/v1/logout') {
+                    const timeout = AbortSignal.timeout(12000);
+                    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+                    return fetch(input, { ...options, signal });
+                }
+                return fetch(input, options);
+            }
+        }
+    }),
     session: null,
     isInitialized: false,
     realtimeChannel: null,
@@ -105,6 +117,7 @@ const supabaseClient = {
     _syncWatchTimer: null,
     _initPromise: null,
     _signingOutUserId: null,
+    _logoutPromise: null,
 
     _getApprovedRedirectUrl() {
         return window.location.origin + window.location.pathname;
@@ -131,7 +144,14 @@ const supabaseClient = {
             const screen = document.getElementById(id);
             if (screen) screen.style.display = 'none';
         }
+        for (const id of ['auth-email', 'auth-password', 'reset-new-password', 'reset-confirm-password']) {
+            const input = document.getElementById(id);
+            if (input) input.value = '';
+        }
+        this.pendingConfirmationEmail = '';
+        if (typeof onboardingController !== 'undefined') onboardingController.resetForSession();
         if (typeof storage !== 'undefined') storage.onUserLogout();
+        document.getElementById('logout-dialog')?.close();
         if (typeof app !== 'undefined') {
             app._hasInit = false;
             app.clearViewsOnLogout?.();
@@ -150,7 +170,7 @@ const supabaseClient = {
     _watchCloud(userId, generation) {
         if (this._syncWatchTimer !== null) return;
         const refresh = () => {
-            if (generation === this._sessionGeneration && document.visibilityState === 'visible' &&
+            if (generation === this._sessionGeneration && !this._logoutPromise && document.visibilityState === 'visible' &&
                 navigator.onLine) void storage.refreshFromCloud();
         };
         // Catch up while foregrounded even when Realtime is unavailable for this project.
@@ -179,7 +199,7 @@ const supabaseClient = {
         // 3. Register onAuthStateChange BEFORE getSession() to avoid missed/out-of-order events.
         let authEventVersion = 0;
         this.client.auth.onAuthStateChange((event, session) => {
-            if (session?.user?.id === this._signingOutUserId) return;
+            if (this._logoutPromise && (!session || session.user?.id === this._signingOutUserId)) return;
             authEventVersion++;
             const previousGeneration = this._sessionGeneration;
             this._setSession(session, event !== 'SIGNED_OUT' && (event === 'PASSWORD_RECOVERY' || this.isRecoveryMode));
@@ -196,7 +216,7 @@ const supabaseClient = {
             }
         });
         const refreshVisible = () => {
-            if (document.visibilityState === 'visible' && navigator.onLine && !this.isRecoveryMode &&
+            if (document.visibilityState === 'visible' && navigator.onLine && !this.isRecoveryMode && !this._logoutPromise &&
                 typeof storage !== 'undefined' && storage.currentUserId === this.session?.user?.id) {
                 void storage.refreshFromCloud();
             }
@@ -216,6 +236,10 @@ const supabaseClient = {
 
         await this.updateUI(false);
         if (callbackError && !this.session) this.showError(callbackError);
+        if (this.isRecoveryMode && !this.session) {
+            document.getElementById('reset-password-form').style.display = 'none';
+            this._showResetError('This recovery link is invalid or has expired. Request a new link.');
+        }
     },
 
     _isRecoveryUrl() {
@@ -581,24 +605,56 @@ const supabaseClient = {
         }
     },
 
-    async handleLogout() {
-        if (this._signingOutUserId) return;
+    handleLogout({ afterDiscard = false } = {}) {
+        if (this._logoutPromise) return this._logoutPromise;
+        const dialog = document.getElementById('logout-dialog');
+        const status = document.getElementById('logout-status');
+        const retry = document.getElementById('logout-retry');
         this._signingOutUserId = this.session?.user?.id ?? null;
-        this._setSession(null, false);
-        const logoutGeneration = this._sessionGeneration;
-        try {
-            const { error } = await this.client.auth.signOut();
-            if (error) throw error;
-        } catch (e) {
-            appDiagnostics.record('auth.signOut', e?.code || 'SIGNOUT_ERROR');
-            console.error('[Auth] Sign out error:');
-        } finally {
-            this._signingOutUserId = null;
-        }
-        if (logoutGeneration !== this._sessionGeneration) return;
+        this._stopCloudWatch();
+        if (!dialog.open) dialog.showModal();
+        status.textContent = afterDiscard ? 'Setup discarded. Signing out…' : 'Signing out…';
+        retry.disabled = true;
+        retry.onclick = () => this.handleLogout({ afterDiscard });
+        const generation = this._sessionGeneration;
+        const task = Promise.resolve().then(async () => {
+            let remoteError;
+            try {
+                ({ error: remoteError } = await this.client.auth.signOut({ scope: 'local' }));
+            } catch (error) {
+                remoteError = error;
+            }
+            if (remoteError) appDiagnostics.record('auth.signOut', remoteError.code || 'SIGNOUT_ERROR');
 
-        this.setAuthMode('signin');
-        await this.updateUI(false);
+            let persisted;
+            try {
+                persisted = await this.client.auth.getSession();
+            } catch (error) {
+                appDiagnostics.record('auth.getSession', error?.code || 'SESSION_READ_ERROR');
+            }
+            if (generation !== this._sessionGeneration) return { signedOut: false };
+            if (persisted?.error || persisted?.data?.session !== null) {
+                status.textContent = (afterDiscard ? 'Setup was discarded. ' : '') +
+                    'Sign-out could not be confirmed. Retry to end this device’s session.';
+                retry.disabled = false;
+                return { signedOut: false };
+            }
+
+            this._setSession(null, false);
+            dialog.close();
+            this.setAuthMode('signin');
+            await this.updateUI(false);
+            const remoteFailed = Boolean(remoteError);
+            if (remoteFailed && !this.session) {
+                this.showError('Signed out on this device. The server could not confirm session revocation.');
+            }
+            return { signedOut: true, remoteFailed };
+        });
+        this._logoutPromise = task.finally(() => {
+            this._logoutPromise = null;
+            this._signingOutUserId = null;
+        });
+        return this._logoutPromise;
     },
 
     updateUI(isAuthChange = false) {
@@ -746,36 +802,44 @@ const supabaseClient = {
     },
 
     async handleForgotPassword() {
+        if (this._isAuthSubmitting) return;
         this.clearError();
-        const email = document.getElementById('auth-email').value;
+        const email = document.getElementById('auth-email').value.trim();
         if (!email) {
             this.showError('Please enter your email address first.');
             return;
         }
 
+        const generation = this._sessionGeneration;
         const btn = document.getElementById('auth-btn');
         const label = document.getElementById('auth-btn-label');
-        label.textContent = 'Sending link...';
+        this._isAuthSubmitting = true;
+        label.textContent = 'Sending link…';
         btn.disabled = true;
-
-        const { data, error } = await this.client.auth.resetPasswordForEmail(email, {
-            redirectTo: window.location.origin + window.location.pathname,
-        });
-
-        if (error) {
-            if (error.message.toLowerCase().includes('rate limit')) {
-                this.showError('Email rate limit reached. Supabase limits how frequently reset emails can be sent. Please wait a few minutes before requesting another link.');
-            } else {
-                this.showError(error.message);
+        try {
+            const { error } = await this.client.auth.resetPasswordForEmail(email, {
+                redirectTo: this._getApprovedRedirectUrl()
+            });
+            if (generation !== this._sessionGeneration) return;
+            if (error) {
+                const { kind, code } = this._classifyAuthError(error, 'recover');
+                appDiagnostics.record('auth.recover', code);
+                if (kind === 'rate_limit') {
+                    this.showError('Too many recovery requests. Please wait a few minutes before requesting another link.');
+                    return;
+                }
+                if (kind === 'network' || error.status >= 500) throw error;
             }
-        } else {
-            this.showError('Password reset link sent! Check your email.', false);
-            const errEl = document.getElementById('auth-error');
-            if (errEl) errEl.style.color = 'var(--green)';
+            this.showError('If an account exists for that address, a password reset link will be sent. Check your email.', false);
+        } catch {
+            if (generation === this._sessionGeneration) {
+                this.showError('Could not request a recovery link. Check your connection and try again.');
+            }
+        } finally {
+            this._isAuthSubmitting = false;
+            label.textContent = this.authMode === 'signup' ? 'Create Account' : 'Sign In';
+            btn.disabled = false;
         }
-
-        label.textContent = 'Sign In / Sign Up';
-        btn.disabled = false;
     },
 
     // ===== Reset Password Flow =====
@@ -883,6 +947,7 @@ const supabaseClient = {
         const newPassword = document.getElementById('reset-new-password').value;
         const confirmPassword = document.getElementById('reset-confirm-password').value;
         const btn = document.getElementById('reset-btn');
+        if (!this.isRecoveryMode || !this.session || btn.disabled || this._logoutPromise) return;
 
         // Validate
         const validationError = this._validatePassword(newPassword, confirmPassword);
@@ -895,9 +960,7 @@ const supabaseClient = {
         btn.disabled = true;
 
         try {
-            const { error } = await this.client.auth.updateUser({
-                password: newPassword
-            });
+            const { error } = await this.client.auth.updateUser({ password: newPassword });
             if (generation !== this._sessionGeneration) return;
 
             if (error) {
@@ -920,7 +983,7 @@ const supabaseClient = {
 
             // Wait briefly so the user sees the success message, then proceed to dashboard
             setTimeout(() => {
-                if (generation !== this._sessionGeneration) return;
+                if (generation !== this._sessionGeneration || document.getElementById('logout-dialog')?.open) return;
                 this.hideResetPasswordScreen();
                 // Clean up URL hash
                 history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -942,8 +1005,8 @@ const supabaseClient = {
      * and trigger a new recovery email.
      */
     async handleRequestNewLink() {
-        await this.handleLogout();
-        if (this.session || this.isRecoveryMode) return;
+        const result = await this.handleLogout();
+        if (!result.signedOut || result.remoteFailed || this.session || this.isRecoveryMode) return;
 
         // Pre-populate a helpful message
         this.showError('Enter your email address and click "Forgot?" to request a new recovery link.', false);

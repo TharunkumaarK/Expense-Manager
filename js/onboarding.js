@@ -40,7 +40,12 @@
         constructor() {
             this.currentStep = 1;
             this.totalSteps = 4;
-            this.draft = {
+            this.draft = this._newDraft();
+            this.isSubmitting = false;
+        }
+
+        _newDraft() {
+            return {
                 activeCountries: ['JP'],
                 defaultCountry: 'JP',
                 budgets: {
@@ -60,7 +65,6 @@
                     emiDrawDate: 7
                 }
             };
-            this.isSubmitting = false;
         }
 
         /**
@@ -83,6 +87,7 @@
          */
         init() {
             if (typeof storage === 'undefined') return;
+            this.draft = this._newDraft();
 
             const prefs = (typeof storage.getPreferences === 'function')
                 ? storage.getPreferences()
@@ -302,6 +307,7 @@
          * Show the onboarding screen and hide dashboard elements.
          */
         show() {
+            this.draftEpoch = storage.getOnboardingDraftEpoch();
             this.init();
             const screen = document.getElementById('onboarding-screen');
             const authScreen = document.getElementById('auth-screen');
@@ -324,12 +330,102 @@
          * Hide the onboarding screen.
          */
         hide() {
+            document.getElementById('onboarding-exit-dialog')?.close();
             if (typeof this._closeActiveWalletModal === 'function') {
                 this._closeActiveWalletModal({ restoreFocus: false });
             }
             const screen = document.getElementById('onboarding-screen');
             if (screen) {
                 screen.style.display = 'none';
+            }
+        }
+
+        resetForSession() {
+            this.hide();
+            this.currentStep = 1;
+            this.draft = null;
+            this.draftEpoch = null;
+            this.pendingLaunchDraft = null;
+            this.isSubmitting = false;
+            this.isExiting = false;
+            document.querySelectorAll('#onboarding-exit-dialog button').forEach(button => { button.disabled = false; });
+            for (const step of [1, 2, 3, 4]) {
+                document.getElementById(`onboarding-step-${step}`)?.replaceChildren();
+            }
+            document.getElementById('onboarding-live-showcase')?.replaceChildren();
+            this.clearError();
+        }
+
+        openExitDialog() {
+            if (this.isSubmitting || this.isExiting) return;
+            this.showExitConfirmation(false);
+            document.getElementById('onboarding-exit-dialog').showModal();
+            document.getElementById('onboarding-exit-cancel').focus();
+        }
+
+        showExitConfirmation(confirm) {
+            document.getElementById('onboarding-exit-title').textContent =
+                confirm ? 'Discard setup progress?' : 'Leave account setup?';
+            document.getElementById('onboarding-exit-description').textContent = confirm
+                ? 'Your configured countries, wallets, opening balances and budget preferences will be permanently removed from this device and any eligible incomplete setup records stored online. Your registered account will remain intact.'
+                : 'Choose what to do with your setup progress before returning to the login page.';
+            document.getElementById('onboarding-exit-actions').hidden = confirm;
+            document.getElementById('onboarding-confirm-discard').hidden = !confirm;
+            const cancel = document.getElementById('onboarding-exit-cancel');
+            cancel.textContent = confirm ? 'Cancel' : 'Continue setup';
+            document.getElementById('onboarding-exit-status').textContent = '';
+            if (document.getElementById('onboarding-exit-dialog').open) cancel.focus();
+        }
+
+        cancelExit() {
+            if (this.isExiting) return;
+            if (!document.getElementById('onboarding-confirm-discard').hidden) {
+                this.showExitConfirmation(false);
+            } else {
+                document.getElementById('onboarding-exit-dialog').close();
+            }
+        }
+
+        saveAndExit() {
+            return this._exitSetup(false);
+        }
+
+        discardAndExit() {
+            return this._exitSetup(true);
+        }
+
+        async _exitSetup(discard) {
+            if (this.isSubmitting || this.isExiting) return;
+            const generation = supabaseClient._sessionGeneration;
+            const dialog = document.getElementById('onboarding-exit-dialog');
+            const status = document.getElementById('onboarding-exit-status');
+            const buttons = [...dialog.querySelectorAll('button')];
+            this.isExiting = true;
+            buttons.forEach(button => { button.disabled = true; });
+            status.textContent = discard ? 'Checking and discarding setup…' : 'Saving setup…';
+            try {
+                const result = discard
+                    ? await storage.discardOnboardingDraft(this.draftEpoch)
+                    : { saved: await this.persistDraftLocally() ||
+                        (this.currentStep === this.totalSteps && this.pendingLaunchDraft === JSON.stringify(this.draft) &&
+                            storage.hasStoredPendingOnboardingLaunch(this.draftEpoch)) };
+                if (generation !== supabaseClient._sessionGeneration) return;
+                if (result.discarded || result.saved) {
+                    dialog.close();
+                    await supabaseClient.handleLogout({ afterDiscard: discard });
+                } else {
+                    if (result.cleanupEpoch) this.draftEpoch = result.cleanupEpoch;
+                    status.textContent = result.error || 'Setup could not be saved on this device. Try again before signing out.';
+                }
+            } catch {
+                if (generation === supabaseClient._sessionGeneration) {
+                    status.textContent = 'Could not finish the operation. Check your connection and try again.';
+                }
+            } finally {
+                if (generation === supabaseClient._sessionGeneration) {
+                    this.isExiting = false;
+                    buttons.forEach(button => { button.disabled = false; });
+                }
             }
         }
 
@@ -1422,7 +1518,6 @@
                 this.persistDraftLocally();
                 this.render();
             } else {
-                this.persistDraftLocally();
                 this.confirmAndLaunch();
             }
         }
@@ -1467,9 +1562,18 @@
         /**
          * Persist in-progress draft state strictly to localStorage without pushing to cloud.
          */
-        persistDraftLocally() {
-            if (typeof storage === 'undefined') return;
+        async persistDraftLocally() {
+            if (!this.draft || !storage.currentUserId) return false;
+            const draft = structuredClone(this.draft);
+            const step = this.currentStep;
+            try {
+                return await storage.withOnboardingDraft(this.draftEpoch, () => this._writeDraft(draft, step));
+            } catch {
+                return false;
+            }
+        }
 
+        _writeDraft(draft, step) {
             if (!storage.state.preferences) {
                 storage.state.preferences = (typeof storage.getDefaultPreferences === 'function')
                     ? storage.getDefaultPreferences()
@@ -1478,30 +1582,29 @@
 
             // Update preferences draft
             storage.state.preferences.draftSaved = true;
-            storage.state.preferences.activeCountries = [...this.draft.activeCountries];
-            storage.state.preferences.defaultCountry = this.draft.defaultCountry;
-            storage.state.preferences.onboardingStep = this.currentStep;
+            storage.state.preferences.activeCountries = [...draft.activeCountries];
+            storage.state.preferences.defaultCountry = draft.defaultCountry;
+            storage.state.preferences.onboardingStep = step;
             storage.state.preferences.onboardingCompleted = false;
 
             // Update budgets draft
             if (!storage.state.budgets) storage.state.budgets = {};
             for (const c of ['JP', 'IN', 'DE']) {
-                if (this.draft.budgets[c]) {
-                    storage.state.budgets[c] = { ...this.draft.budgets[c] };
+                if (draft.budgets[c]) {
+                    storage.state.budgets[c] = { ...draft.budgets[c] };
                 }
             }
             // Sync legacy accessors
-            if (this.draft.budgets.JP) storage.state.jpTotalBudget = this.draft.budgets.JP.monthlyTotal;
-            if (this.draft.budgets.IN) storage.state.inTotalBudget = this.draft.budgets.IN.monthlyTotal;
+            if (draft.budgets.JP) storage.state.jpTotalBudget = draft.budgets.JP.monthlyTotal;
+            if (draft.budgets.IN) storage.state.inTotalBudget = draft.budgets.IN.monthlyTotal;
 
             // Update wallets draft
-            storage.state.wallets = { ...this.draft.wallets };
+            storage.state.wallets = { ...draft.wallets };
 
             // Update loan config draft
-            storage.state.loanConfig = { ...this.draft.loanConfig };
+            storage.state.loanConfig = { ...draft.loanConfig };
 
-            // Write safely to localStorage (pushToSupabase will defer because onboardingCompleted is false!)
-            storage.saveData();
+            return storage.saveData({ skipCloudSync: true });
         }
 
         /**
@@ -1509,7 +1612,8 @@
          * Enforces Blocking Cloud Requirement: remains on Step 4 with retry if cloud write fails.
          */
         async confirmAndLaunch() {
-            if (this.isSubmitting) return;
+            if (this.isSubmitting || this.isExiting) return;
+            const generation = supabaseClient._sessionGeneration;
             this.isSubmitting = true;
 
             const nextBtn = document.getElementById('onboarding-next-btn');
@@ -1519,11 +1623,13 @@
 
             try {
                 // First persist final draft state to storage.state
-                this.persistDraftLocally();
+                if (!await this.persistDraftLocally()) throw new Error('Setup could not be saved on this device.');
+                if (generation !== supabaseClient._sessionGeneration) return;
 
-                // Call async completion gate
-                const result = await storage.markOnboardingCompleted(true);
-
+                const launchDraft = JSON.stringify(this.draft);
+                const result = await storage.markOnboardingCompleted(true, { draftEpoch: this.draftEpoch });
+                if (generation !== supabaseClient._sessionGeneration) return;
+                if (result.localSaved) this.pendingLaunchDraft = launchDraft;
                 if (result.cloudSynced && storage.isCloudSyncConfirmed()) {
                     // Success! Cloud confirmation received.
                     console.log('[Onboarding] Cloud synchronization confirmed. Launching application...');
@@ -1540,6 +1646,7 @@
                     }
                 }
             } catch (e) {
+                if (generation !== supabaseClient._sessionGeneration) return;
                 console.error('[Onboarding] Exception during confirmation:');
                 this.showError(`An error occurred: ${e.message || String(e)}. Please retry.`);
                 if (nextText) nextText.textContent = 'Retry Cloud Sync';
@@ -1548,7 +1655,7 @@
                     nextBtn.onclick = () => this.retryCloudSync();
                 }
             } finally {
-                this.isSubmitting = false;
+                if (generation === supabaseClient._sessionGeneration) this.isSubmitting = false;
             }
         }
 
@@ -1556,7 +1663,8 @@
          * Explicit cloud synchronization retry.
          */
         async retryCloudSync() {
-            if (this.isSubmitting) return;
+            if (this.isSubmitting || this.isExiting) return;
+            const generation = supabaseClient._sessionGeneration;
             this.isSubmitting = true;
 
             const nextBtn = document.getElementById('onboarding-next-btn');
@@ -1566,6 +1674,7 @@
 
             try {
                 const retryResult = await storage.retryCloudSync();
+                if (generation !== supabaseClient._sessionGeneration) return;
                 if (retryResult.success && storage.isCloudSyncConfirmed()) {
                     console.log('[Onboarding] Retry successful! Cloud synchronization confirmed.');
                     this.completeAndEnterApp();
@@ -1575,11 +1684,12 @@
                     if (nextBtn) nextBtn.disabled = false;
                 }
             } catch (e) {
+                if (generation !== supabaseClient._sessionGeneration) return;
                 this.showError(`Retry error: ${e.message || String(e)}`);
                 if (nextText) nextText.textContent = 'Retry Cloud Sync';
                 if (nextBtn) nextBtn.disabled = false;
             } finally {
-                this.isSubmitting = false;
+                if (generation === supabaseClient._sessionGeneration) this.isSubmitting = false;
             }
         }
 

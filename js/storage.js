@@ -1756,7 +1756,7 @@ class StorageManager {
     _accountGuard(userId = this.currentUserId) {
         const generation = this._accountGeneration;
         return () => this._accountGeneration === generation && this.currentUserId === userId &&
-            typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id === userId;
+            typeof supabaseClient !== 'undefined' && !supabaseClient._logoutPromise && supabaseClient.session?.user?.id === userId;
     }
 
     _runCloudOperation(operation) {
@@ -1942,6 +1942,14 @@ class StorageManager {
                 this._persistConfirmedCloudRevision(remoteRevision,
                     this.computeFinancialFingerprint(remote.preview.migratedState), remote.base.fingerprint,
                     { branch: lineage.branch, base: remote.base });
+                if (!this.isEstablishedLegacyFinancialData(this.state) &&
+                    this.state.preferences?.onboardingCompleted === false &&
+                    remote.preview.migratedState.preferences?.onboardingCompleted === false &&
+                    !this.isEstablishedLegacyFinancialData(remote.preview.migratedState)) {
+                    this.accountStatus = 'ONBOARDING_INCOMPLETE';
+                    this.cloudSyncStatus = 'IDLE';
+                    return false;
+                }
                 this.accountStatus = 'EXISTING_USER';
                 this.cloudSyncStatus = 'SYNC_PENDING';
                 this.enqueueCloudSync();
@@ -1960,9 +1968,10 @@ class StorageManager {
 
     syncFromSupabase() {
         const userId = typeof supabaseClient !== 'undefined' && supabaseClient.session?.user?.id;
-        if (!userId) return Promise.resolve(false);
+        if (!userId || supabaseClient._logoutPromise) return Promise.resolve(false);
         this.onUserLogin(userId);
         if (this._pullPromise) return this._pullPromise;
+        const draftEpoch = this.getOnboardingDraftEpoch();
         const task = this._runCloudOperation(async (isCurrent) => {
             let initialize = false;
             let changed = false;
@@ -1970,6 +1979,7 @@ class StorageManager {
                 const { data, error } = await this._fetchCloudRow(userId);
                 if (!isCurrent()) return false;
                 await this._withLocalSyncLock(isCurrent, () => {
+                    if (draftEpoch !== this.getOnboardingDraftEpoch()) return;
                     const wasInitialized = this.initialSyncDone;
                     this.initialSyncDone = true;
                     const fail = (message, allowCached = false) => {
@@ -3662,6 +3672,121 @@ class StorageManager {
         return this.runExclusive(async (state) => mutate(state));
     }
 
+    getOnboardingDraftEpoch() {
+        return localStorage.getItem(`${this.getActiveStorageKey()}_onboarding_epoch`);
+    }
+
+    withOnboardingDraft(epoch, operation) {
+        const isCurrent = this._accountGuard();
+        return this._withLocalSyncLock(isCurrent, () => {
+            if (epoch !== this.getOnboardingDraftEpoch() || this.state._haltedMigration ||
+                this.activeConflict || this.isEstablishedLegacyFinancialData(this.state) ||
+                localStorage.getItem(this.getActiveStorageKey()) !== this._lastStoredState) return false;
+            return operation();
+        });
+    }
+
+    hasStoredPendingOnboardingLaunch(epoch) {
+        return epoch === this.getOnboardingDraftEpoch() && this.state.preferences?.onboardingCompleted === true &&
+            this.accountStatus === 'SYNC_FAILED' && this._lastStoredState !== null &&
+            localStorage.getItem(this.getActiveStorageKey()) === this._lastStoredState;
+    }
+
+    _isDiscardableOnboardingDraft(raw) {
+        const state = JSON.parse(raw);
+        // Unknown fields or nonempty financial history make a snapshot ambiguous.
+        return state?.schemaVersion === 3 && Number.isSafeInteger(state.revision) &&
+            (state.currentMonthKey === undefined || state.currentMonthKey === '') &&
+            state.preferences?.onboardingCompleted === false && state.preferences.draftSaved === true &&
+            Array.isArray(state.transactions) && state.transactions.length === 0 &&
+            (state.history === undefined || JSON.stringify(state.history) === '[]') &&
+            JSON.stringify(state.closedMonths) === '{}' &&
+            (state.reportSnapshots === undefined || JSON.stringify(state.reportSnapshots) === '{}') &&
+            (state.loanConfig?.duesPaid === undefined || state.loanConfig.duesPaid === 0) &&
+            Object.keys(state).every(key => Object.hasOwn(defaultState, key) ||
+                ['_updatedAt', '_localSync', 'jpBudgetRolloverEnabled', 'inBudgetRolloverEnabled'].includes(key)) &&
+            (!state._localSync || (state._localSync.userId === this.currentUserId &&
+                ['clean', 'pending'].includes(this._localLineage(state).kind)));
+    }
+
+    async discardOnboardingDraft(epoch) {
+        const userId = this.currentUserId;
+        if (!userId || supabaseClient.isRecoveryMode || !navigator.onLine) {
+            return { error: 'Connect to the internet and sign in to discard setup safely.' };
+        }
+        if (!navigator.locks?.request) {
+            return { error: 'This browser cannot coordinate safe discard between tabs. Your draft was kept.' };
+        }
+        const signal = AbortSignal.timeout(12000);
+        const unverified = 'Could not verify that online setup was discarded. Your local draft was kept. Retry when connected.';
+        let cloudCleared = false;
+        let cleanupEpoch;
+        let onTimeout;
+        const timeout = new Promise(resolve => {
+            onTimeout = () => resolve({ error: unverified });
+            signal.addEventListener('abort', onTimeout, { once: true });
+        });
+        try {
+            const operation = this._runCloudOperation(isCurrent => this._withLocalSyncLock(isCurrent, async () => {
+                if (signal.aborted) return { error: unverified };
+                const key = this.getActiveStorageKey();
+                const raw = localStorage.getItem(key);
+                if (epoch !== this.getOnboardingDraftEpoch() ||
+                    !['NEW_USER', 'ONBOARDING_INCOMPLETE'].includes(this.accountStatus) ||
+                    this.migrationError || this.activeConflict ||
+                    localStorage.getItem(`${key}_conflict_stash`) !== null ||
+                    localStorage.getItem(`${key}_pending_sync`) !== null ||
+                    this.isEstablishedLegacyFinancialData(this.state) ||
+                    (raw !== null ? !this._isDiscardableOnboardingDraft(raw) : this._lastStoredState !== null ||
+                        localStorage.getItem(this._getSyncMetaKey()) !== null)) {
+                    return { error: 'This device has records that cannot be verified as incomplete setup. Your data was preserved.' };
+                }
+
+                const { data, error } = await supabaseClient.client
+                    .rpc('discard_onboarding_draft', { expected_user_id: userId })
+                    .abortSignal(signal);
+                if (!isCurrent()) return false;
+                if (signal.aborted) return { error: unverified };
+                if (error || !['deleted', 'absent'].includes(data)) {
+                    return { error: data === 'protected'
+                        ? 'Online records are established or could not be verified as incomplete setup. Your data was preserved.'
+                        : unverified };
+                }
+                cloudCleared = true;
+                if (localStorage.getItem(key) !== raw) {
+                    return { error: 'Online setup was cleared, but the local draft changed. Local records were preserved.' };
+                }
+                // Invalidate stale wizard tabs before deleting draft data. The epoch contains no financial data.
+                const nextEpoch = crypto.randomUUID();
+                localStorage.setItem(`${key}_onboarding_epoch`, nextEpoch);
+                cleanupEpoch = nextEpoch;
+                localStorage.removeItem(this._getSyncMetaKey());
+                localStorage.removeItem(key);
+                this._invalidateCloudWork();
+                this._lastStoredState = null;
+                this.state = JSON.parse(JSON.stringify(defaultState));
+                this._attachBudgetAccessors(this.state);
+                this._attachHistoryGetters(this.state);
+                this.lastConfirmedCloudRevision = 0;
+                this.lastConfirmedCloudFingerprint = null;
+                this.lastConfirmedCloudPersistedFingerprint = null;
+                this.lastConfirmedCloudAt = null;
+                this.confirmedInSession = false;
+                this.accountStatus = 'NEW_USER';
+                this.cloudSyncStatus = 'IDLE';
+                return { discarded: true };
+            }));
+            const result = await Promise.race([operation, timeout]);
+            return result || { error: 'The active account changed. Sign in again to check setup.' };
+        } catch {
+            return { cleanupEpoch, error: cloudCleared
+                ? 'Online setup was cleared, but local cleanup failed. Retry discard to finish.'
+                : unverified };
+        } finally {
+            signal.removeEventListener('abort', onTimeout);
+        }
+    }
+
     /**
      * Mark onboarding setup as completed and perform cloud synchronization.
      * Records local completion safely to localStorage first, then attempts pushToSupabase.
@@ -3675,15 +3800,20 @@ class StorageManager {
         const isCurrent = this._accountGuard();
         const isComplete = Boolean(completed);
 
-        // The launch gate owns the first cloud attempt.
-        const previousPreferences = this.getPreferences();
-        this.state.preferences = {
-            ...previousPreferences,
-            onboardingCompleted: isComplete,
-            onboardingStep: isComplete ? 4 : 1
-        };
-        if (!this.saveData({ skipCloudSync: true })) {
+        const saveCompletion = () => {
+            const previousPreferences = this.getPreferences();
+            this.state.preferences = {
+                ...previousPreferences,
+                onboardingCompleted: isComplete,
+                onboardingStep: isComplete ? 4 : 1
+            };
+            if (this.saveData({ skipCloudSync: true })) return true;
             this.state.preferences = previousPreferences;
+            return false;
+        };
+        const fromWizard = Object.hasOwn(options, 'draftEpoch');
+        const saved = fromWizard ? await this.withOnboardingDraft(options.draftEpoch, saveCompletion) : saveCompletion();
+        if (!saved || (fromWizard && !isCurrent())) {
             return { localSaved: false, cloudSynced: false, error: 'The setup could not be saved locally.' };
         }
 
