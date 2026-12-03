@@ -17,9 +17,8 @@ const expenseChartGradientStops = [
 
 class ChartManager {
     constructor() {
-        this.jpTrendChart = null;
-        this.jpCategoryDonut = null;
-        this.inTrendChart = null;
+        this.analyticsTrend = null;
+        this.analyticsDonut = null;
         this.reportExpensePie = null;
 
         // Legacy charts retained for backward compatibility
@@ -52,9 +51,8 @@ class ChartManager {
     }
 
     destroyCharts() {
-        if (this.jpTrendChart) { this.jpTrendChart.destroy(); this.jpTrendChart = null; }
-        if (this.jpCategoryDonut) { this.jpCategoryDonut.destroy(); this.jpCategoryDonut = null; }
-        if (this.inTrendChart) { this.inTrendChart.destroy(); this.inTrendChart = null; }
+        if (this.analyticsTrend) { this.analyticsTrend.destroy(); this.analyticsTrend = null; }
+        if (this.analyticsDonut) { this.analyticsDonut.destroy(); this.analyticsDonut = null; }
         if (this.reportExpensePie) { this.reportExpensePie.destroy(); this.reportExpensePie = null; }
         if (this.jpDonut) { this.jpDonut.destroy(); this.jpDonut = null; }
         if (this.inDonut) { this.inDonut.destroy(); this.inDonut = null; }
@@ -78,87 +76,76 @@ class ChartManager {
         return { backgrounds, borders };
     }
 
-    getSpendingTrendSeries(transactions, granularity, startDate, endDate) {
-        const toUtcDate = date => new Date(`${date}T00:00:00Z`);
+    getSpendingTrendSeries(transactions, granularity, startDate, endDate, fractionDigits = 2) {
+        const dayMs = 86_400_000;
+        const dateForDay = day => new Date(day * dayMs);
+        const monday = day => day - ((dateForDay(day).getUTCDay() + 6) % 7);
+        const month = day => dateForDay(day).toISOString().slice(0, 7);
+        const keyForDay = day => granularity === 'monthly' ? month(day)
+            : granularity === 'weekly' ? monday(day) : day;
+        const firstBound = startDate ? getTransactionUtcDay(startDate) : -Infinity;
+        const last = getTransactionUtcDay(endDate);
+        const scale = 10 ** fractionDigits;
         const totals = new Map();
+        let firstExpense = Infinity;
         for (const tx of transactions) {
-            const amount = Number(tx.amount || 0);
-            if (tx.type !== 'expense' || !Number.isFinite(amount) || amount === 0) continue;
-            const date = tx.date;
-            if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-            const utcDate = toUtcDate(date);
-            if (!Number.isFinite(utcDate.getTime()) || utcDate.toISOString().slice(0, 10) !== date) continue;
-            if ((startDate && date < startDate) || (endDate && date > endDate)) continue;
-
-            const month = date.slice(0, 7);
-            let key = month;
-            if (granularity === 'daily') key = date;
-            if (granularity === 'weekly') key = `${month}-W${Math.ceil(utcDate.getUTCDate() / 7)}`;
-            totals.set(key, (totals.get(key) || 0) + amount);
+            if (tx.type !== 'expense') continue;
+            const day = getTransactionUtcDay(tx.date);
+            const amount = Number(tx.amount);
+            if (!Number.isFinite(day) || day < firstBound || day > last || !Number.isFinite(amount)) continue;
+            firstExpense = Math.min(firstExpense, day);
+            const key = keyForDay(day);
+            totals.set(key, (totals.get(key) || 0) + Math.round(amount * scale));
         }
+        const first = startDate ? firstBound : firstExpense;
+        const labels = [], data = [];
+        if (!Number.isFinite(first) || !Number.isFinite(last) || first > last) return { labels, data };
 
-        const keys = [...totals.keys()].sort();
-        if (granularity === 'weekly' && keys.length === 0) {
-            return { labels: ['W1', 'W2', 'W3', 'W4'], data: [0, 0, 0, 0] };
-        }
-        const now = new Date();
-        const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-        if (granularity === 'daily') {
-            const first = startDate || keys[0] || `${currentMonth}-01`;
-            const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-            const last = endDate || keys.at(-1) || `${currentMonth}-${lastDay}`;
-            const options = { day: 'numeric', month: 'short', timeZone: 'UTC' };
-            if (first.slice(0, 4) !== last.slice(0, 4)) options.year = 'numeric';
-            const format = new Intl.DateTimeFormat('en-GB', options);
-            const labels = [], data = [];
-            const end = toUtcDate(last);
-            for (const day = toUtcDate(first); day <= end; day.setUTCDate(day.getUTCDate() + 1)) {
-                labels.push(format.format(day));
-                data.push(totals.get(day.toISOString().slice(0, 10)) || 0);
+        const options = granularity === 'monthly' ? { month: 'short', year: 'numeric' }
+            : { day: 'numeric', month: 'short' };
+        if (dateForDay(first).getUTCFullYear() !== dateForDay(last).getUTCFullYear()) options.year = 'numeric';
+        const format = new Intl.DateTimeFormat('en-GB', { ...options, timeZone: 'UTC' });
+        for (let day = first; day <= last;) {
+            labels.push(format.format(dateForDay(day)));
+            data.push((totals.get(keyForDay(day)) || 0) / scale);
+            if (granularity === 'monthly') {
+                const date = dateForDay(day);
+                date.setUTCDate(1);
+                date.setUTCMonth(date.getUTCMonth() + 1);
+                day = date.getTime() / dayMs;
+            } else {
+                day = granularity === 'weekly' ? monday(day) + 7 : day + 1;
             }
-            return { labels, data };
         }
-
-        if (keys.length === 0) keys.push(currentMonth);
-        const format = new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
-        const labels = keys.map(key => {
-            const month = format.format(toUtcDate(`${key.slice(0, 7)}-01`));
-            return granularity === 'weekly' ? `${month} ${key.slice(8)}` : month;
-        });
-        return { labels, data: keys.map(key => totals.get(key) || 0) };
+        return { labels, data };
     }
 
-    /**
-     * Phase 3: Japan Spending Trend (Daily / Weekly / Monthly)
-     */
-    renderJpSpendingTrend(granularity = 'daily', transactions = [], startDateStr = null, endDateStr = null) {
-        const ctx = document.getElementById('jp-trend-chart');
+    renderAnalyticsTrend(country, granularity, transactions, startDate, endDate) {
+        const ctx = document.getElementById(country.code.toLowerCase() + '-trend-chart');
         if (!ctx) return;
-
-        if (this.jpTrendChart) {
-            this.jpTrendChart.destroy();
-            this.jpTrendChart = null;
-        }
-
-        const { labels, data } = this.getSpendingTrendSeries(transactions, granularity, startDateStr, endDateStr);
-
+        this.analyticsTrend?.destroy();
+        const { labels, data } = this.getSpendingTrendSeries(transactions, granularity, startDate, endDate, country.fractionDigits);
+        const currency = country.currency;
+        const formatAmount = value => currency + value.toLocaleString(country.locale, {
+            maximumFractionDigits: country.fractionDigits
+        });
         const canvasCtx = ctx.getContext('2d');
         const gradient = canvasCtx.createLinearGradient(0, 0, 0, 260);
         gradient.addColorStop(0, 'rgba(62, 99, 221, 0.45)');
         gradient.addColorStop(1, 'rgba(62, 99, 221, 0.0)');
 
-        this.jpTrendChart = new Chart(ctx, {
+        this.analyticsTrend = new Chart(ctx, {
             type: granularity === 'weekly' ? 'bar' : 'line',
             data: {
                 labels: labels,
                 datasets: [{
-                    label: 'Spent (¥)',
+                    label: `Spending (${currency})`,
                     data: data,
                     borderColor: '#3e63dd',
                     borderWidth: 2.2,
                     backgroundColor: granularity === 'weekly' ? 'rgba(62, 99, 221, 0.75)' : gradient,
                     borderRadius: granularity === 'weekly' ? 6 : 0,
-                    tension: 0.35,
+                    tension: 0,
                     fill: granularity !== 'weekly',
                     pointBackgroundColor: '#3e63dd',
                     pointBorderColor: '#08080c',
@@ -189,7 +176,7 @@ class ChartManager {
                                 if (typeof app !== 'undefined' && app.isPrivacyHidden) {
                                     return ' Spent: ******';
                                 }
-                                return ` Spent: ¥${(ctx.parsed.y || 0).toLocaleString()}`;
+                                return ` Spent: ${formatAmount(ctx.parsed.y || 0)}`;
                             }
                         }
                     }
@@ -203,9 +190,9 @@ class ChartManager {
                             font: { size: 11 },
                             callback: (val) => {
                                 if (typeof app !== 'undefined' && app.isPrivacyHidden) return '';
-                                if (val >= 1000000) return `¥${(val / 1000000).toFixed(1)}M`;
-                                if (val >= 1000) return `¥${(val / 1000).toFixed(0)}k`;
-                                return `¥${val}`;
+                                if (val >= 1000000) return `${currency}${(val / 1000000).toFixed(1)}M`;
+                                if (val >= 1000) return `${currency}${(val / 1000).toFixed(0)}k`;
+                                return formatAmount(val);
                             }
                         }
                     },
@@ -225,19 +212,19 @@ class ChartManager {
     }
 
     /**
-     * Phase 3: Japan Category Donut Chart with Drilldown
+     * Regional spending distribution
      */
-    renderJpCategoryDonut(categories = [], onCategoryClick = null) {
-        const ctx = document.getElementById('jp-category-donut-chart');
+    renderAnalyticsDonut(country, categories, onCategoryClick) {
+        const ctx = document.getElementById(country.code.toLowerCase() + '-category-donut-chart');
         if (!ctx) return;
 
-        if (this.jpCategoryDonut) {
-            this.jpCategoryDonut.destroy();
-            this.jpCategoryDonut = null;
+        if (this.analyticsDonut) {
+            this.analyticsDonut.destroy();
+            this.analyticsDonut = null;
         }
 
         if (categories.length === 0) {
-            this.jpCategoryDonut = new Chart(ctx, this.getEmptyConfig('No expenses in period'));
+            this.analyticsDonut = new Chart(ctx, this.getEmptyConfig('No expenses in period'));
             return;
         }
         // Doughnut slices represent magnitudes and cannot show negative shares.
@@ -245,7 +232,7 @@ class ChartManager {
             const message = 'Category shares unavailable for negative totals';
             const config = this.getEmptyConfig(message);
             config.options.plugins.title = { display: true, text: message };
-            this.jpCategoryDonut = new Chart(ctx, config);
+            this.analyticsDonut = new Chart(ctx, config);
             return;
         }
 
@@ -255,7 +242,7 @@ class ChartManager {
 
         const glassStyles = this.getGlassStyles(ctx.getContext('2d'), data.length);
 
-        this.jpCategoryDonut = new Chart(ctx, {
+        this.analyticsDonut = new Chart(ctx, {
             type: 'doughnut',
             data: {
                 labels: labels,
@@ -302,81 +289,9 @@ class ChartManager {
                                 if (typeof app !== 'undefined' && app.isPrivacyHidden) {
                                     return ` ${ctx.label}: ****** (${pct}%)`;
                                 }
-                                return ` ${ctx.label}: ¥${val.toLocaleString()} (${pct}%)`;
+                                return ` ${ctx.label}: ${country.currency}${val.toLocaleString(country.locale, { maximumFractionDigits: country.fractionDigits })} (${pct}%)`;
                             }
                         }
-                    }
-                }
-            }
-        });
-    }
-
-    /**
-     * Phase 3: India Simplified Weekly Spending Trend
-     */
-    renderInSpendingTrend(transactions = [], period = 'this-month') {
-        const ctx = document.getElementById('in-trend-chart');
-        if (!ctx) return;
-
-        if (this.inTrendChart) {
-            this.inTrendChart.destroy();
-            this.inTrendChart = null;
-        }
-
-        const { labels, data } = this.getSpendingTrendSeries(transactions, 'weekly');
-
-        this.inTrendChart = new Chart(ctx, {
-            type: 'bar',
-            data: {
-                labels: labels,
-                datasets: [{
-                    label: 'India Spend (₹)',
-                    data: data,
-                    backgroundColor: 'rgba(249, 115, 22, 0.75)',
-                    borderColor: 'rgba(249, 115, 22, 1.0)',
-                    borderWidth: 1.5,
-                    borderRadius: 6
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                    legend: { display: false },
-                    tooltip: {
-                        backgroundColor: '#14141e',
-                        titleColor: '#f5f5f7',
-                        bodyColor: '#a0a0ab',
-                        borderColor: 'rgba(255, 255, 255, 0.12)',
-                        borderWidth: 1,
-                        padding: 10,
-                        callbacks: {
-                            label: (ctx) => {
-                                if (typeof app !== 'undefined' && app.isPrivacyHidden) {
-                                    return ' Spent: ******';
-                                }
-                                return ` Spent: ₹${(ctx.parsed.y || 0).toLocaleString()}`;
-                            }
-                        }
-                    }
-                },
-                scales: {
-                    y: {
-                        beginAtZero: true,
-                        grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                        ticks: {
-                            color: '#8b8b99',
-                            font: { size: 11 },
-                            callback: (val) => {
-                                if (typeof app !== 'undefined' && app.isPrivacyHidden) return '';
-                                if (val >= 1000) return `₹${(val / 1000).toFixed(0)}k`;
-                                return `₹${val}`;
-                            }
-                        }
-                    },
-                    x: {
-                        grid: { display: false },
-                        ticks: { color: '#8b8b99', font: { size: 11 } }
                     }
                 }
             }
@@ -384,9 +299,8 @@ class ChartManager {
     }
 
     updatePrivacy() {
-        if (this.jpTrendChart) this.jpTrendChart.update();
-        if (this.jpCategoryDonut) this.jpCategoryDonut.update();
-        if (this.inTrendChart) this.inTrendChart.update();
+        if (this.analyticsTrend) this.analyticsTrend.update();
+        if (this.analyticsDonut) this.analyticsDonut.update();
         if (this.reportExpensePie) {
             this.reportExpensePie.update();
             const centerEl = document.getElementById('report-pie-center-total');

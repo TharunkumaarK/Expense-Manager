@@ -70,7 +70,7 @@ class App {
         // Phase 3: Analytics state
         this.analyticsCountry = 'JP';
         this.analyticsPeriod = 'this-month';
-        this.jpTrendGranularity = 'daily';
+        this.analyticsGranularity = 'daily';
         this.jpAnalyticsUserId = storage.currentUserId;
         this.jpExclusions = new Set(this.getJapanExclusions(storage.state));
         this.selectedDrilldownCategoryId = null;
@@ -83,18 +83,11 @@ class App {
         this.budgetsMonthKey = (storage.state && storage.state.currentMonthKey) || new Date().toISOString().slice(0, 7);
         this.selectedCatIcon = 'tag';
         this.editingCatId = null;
-        this.closingWizardState = {
-            step: 1,
-            monthKey: (storage.state && storage.state.currentMonthKey) || new Date().toISOString().slice(0, 7),
-            nextMonthKey: '',
-            budgetOption: 'copy',
-            adjustmentPercent: 0,
-            customJpBudget: 0,
-            customCatBudgets: {}
-        };
+        this.closingWizardState = null;
         this.budgetRecoveryState = {
             option: 'review',
             customAdjustments: {},
+            carryForward: {},
             preview: null
         };
     }
@@ -301,6 +294,13 @@ class App {
             this.renderSettings();
         }
 
+        if (document.getElementById('budget-recovery-modal')?.classList.contains('active')) {
+            this.renderBudgetRecoveryModal();
+        }
+        if (document.getElementById('closing-wizard-modal')?.classList.contains('active')) {
+            this.renderClosingReview();
+        }
+
         // If focus overlay is visible, refresh its privacy-blurred items
         const overlay = document.getElementById('focus-overlay');
         if (overlay?.classList.contains('active')) {
@@ -482,6 +482,7 @@ class App {
 
         // Keyboard shortcuts (Escape key dismisses mobile drawer, fab menu, focus overlay and safe modals)
         document.addEventListener('keydown', (e) => {
+            this.trapMonthReviewFocus(e);
             if (e.key === 'Escape') {
                 // Blocking conflict modal requires explicit user choice; never dismiss silently on Escape
                 const conflictModal = document.getElementById('conflict-resolution-modal');
@@ -2216,8 +2217,8 @@ class App {
         this.editingCatId = null;
         this.editingCatRegion = null;
         this.overallBudgetModalRegion = null;
-        this.closingWizardState = { step: 1, monthKey: null, nextMonthKey: null };
-        this.budgetRecoveryState = { option: 'review', customAdjustments: {}, preview: null };
+        this.closingWizardState = null;
+        this.budgetRecoveryState = { option: 'review', customAdjustments: {}, carryForward: {}, preview: null };
 
         const focusOverlay = document.getElementById('focus-overlay');
         if (focusOverlay) {
@@ -2295,7 +2296,8 @@ class App {
             'recent-transactions-list', 'settings-wallets-list',
             'settings-categories-list', 'settings-in-categories-list',
             'jp-exclusions-chips', 'jp-category-ranking-list', 'jp-insights-list', 'jp-budget-perf-body',
-            'in-recent-tx-list', 'de-recent-tx-list', 'ledger-timeline-container', 'ledger-active-chips',
+            'in-category-ranking-list', 'de-category-ranking-list', 'in-budget-perf-body', 'de-budget-perf-body',
+            'in-drilldown-tx-list', 'de-drilldown-tx-list', 'ledger-timeline-container', 'ledger-active-chips',
             'wallets-page-jp-grid', 'wallets-page-in-grid', 'wallets-page-de-grid', 'dash-donut-legend',
             'history-list', 'report-snapshot-hero', 'report-pie-legend', 'report-category-breakdown-card',
             'report-closed-months-list', 'report-month-select', 'pdf-from-month', 'pdf-to-month',
@@ -4072,8 +4074,8 @@ class App {
         const currency = countryObj.currency;
         const { totalInflow, totalOutflow, netCashFlow: net } = walletManager.getRegionalCashFlow(region, this.getActiveTransactions());
 
-        const netSavingsClass = net >= 0 ? 'stat-positive' : 'stat-negative';
-        const netSavingsSign = net > 0 ? '+' : '';
+        const netCashFlowClass = net >= 0 ? 'stat-positive' : 'stat-negative';
+        const netCashFlowSign = net > 0 ? '+' : '';
 
         // If multiple countries are active, show mini country switcher pills
         let selectorHtml = '';
@@ -4133,8 +4135,8 @@ class App {
                         <i data-lucide="${net >= 0 ? 'sparkles' : 'alert-circle'}"></i>
                     </span>
                 </div>
-                <div class="monthly-stat-value privacy-blur financial-amount ${netSavingsClass}">
-                    ${this.formatMoney(net, currency, { prefix: netSavingsSign })}
+                <div class="monthly-stat-value privacy-blur financial-amount ${netCashFlowClass}">
+                    ${this.formatMoney(net, currency, { prefix: netCashFlowSign })}
                 </div>
                 <div class="monthly-stat-sub">Inflow − outflow</div>
             </div>
@@ -4552,7 +4554,7 @@ class App {
                     <span class="wallet-count-pill">${regionWallets.length} ${regionWallets.length === 1 ? 'Account' : 'Accounts'}</span>
                 </div>
                 <div class="country-balance-body">
-                    <span class="balance-label">Total Portfolio Balance</span>
+                    <span class="balance-label">Total Balance</span>
                     <div class="country-total-amount financial-amount privacy-blur">
                         ${this.formatMoney(total, currency)}
                     </div>
@@ -6126,7 +6128,13 @@ class App {
             ? storage.getActiveCountries()
             : ['JP', 'IN'];
         const normalized = Array.isArray(active) ? active.map(c => String(c).toUpperCase()).filter(Boolean) : [];
-        return normalized.length > 0 ? normalized : ['JP', 'IN'];
+        const visible = new Set(normalized.length ? normalized : ['JP', 'IN']);
+        for (const tx of storage.state?.transactions || []) {
+            for (const region of this._inferLedgerTxRegions(tx)) {
+                if (CountryConfig.get(region)) visible.add(region);
+            }
+        }
+        return [...visible];
     }
 
     _syncLedgerRegionState() {
@@ -7162,121 +7170,51 @@ class App {
         const primaryCountry = storage.getPrimaryCountry();
 
         if (!this.analyticsCountry || !activeCountries.includes(this.analyticsCountry)) {
+            if (this.analyticsCountry) this.closeCategoryDrilldown();
             this.analyticsCountry = activeCountries.includes(primaryCountry) ? primaryCountry : activeCountries[0] || 'JP';
         }
 
-        const jpWorkspace = document.getElementById('analytics-jp-workspace');
-        const inWorkspace = document.getElementById('analytics-in-workspace');
-        const deWorkspace = document.getElementById('analytics-de-workspace');
         const selector = document.getElementById('analytics-country-selector');
-        const tabJp = document.getElementById('analytics-tab-jp');
-        const tabIn = document.getElementById('analytics-tab-in');
-        const tabDe = document.getElementById('analytics-tab-de');
-
         if (selector) {
-            if (activeCountries.length <= 1) {
-                selector.style.display = 'none';
-            } else {
-                selector.style.display = 'flex';
-                if (tabJp) {
-                    tabJp.style.display = activeCountries.includes('JP') ? 'inline-flex' : 'none';
-                    tabJp.classList.toggle('active', this.analyticsCountry === 'JP');
-                }
-                if (tabIn) {
-                    tabIn.style.display = activeCountries.includes('IN') ? 'inline-flex' : 'none';
-                    tabIn.classList.toggle('active', this.analyticsCountry === 'IN');
-                }
-                if (tabDe) {
-                    tabDe.style.display = activeCountries.includes('DE') ? 'inline-flex' : 'none';
-                    tabDe.classList.toggle('active', this.analyticsCountry === 'DE');
+            selector.style.display = activeCountries.length > 1 ? 'flex' : 'none';
+            selector.querySelectorAll('[data-region]').forEach(button => {
+                const active = button.dataset.region === this.analyticsCountry;
+                button.style.display = activeCountries.includes(button.dataset.region) ? '' : 'none';
+                button.classList.toggle('active', active);
+                button.setAttribute('aria-pressed', String(active));
+            });
+        }
+        const jpWorkspace = document.getElementById('analytics-jp-workspace');
+        if (!jpWorkspace) return;
+        for (const country of CountryConfig.getAll()) {
+            const prefix = country.code.toLowerCase();
+            const workspace = document.getElementById(`analytics-${prefix}-workspace`);
+            if (!workspace) continue;
+            workspace.style.display = country.code === this.analyticsCountry ? 'flex' : 'none';
+            if (country.code !== this.analyticsCountry) continue;
+            if (country.code !== 'JP' && !workspace.firstElementChild) {
+                for (const source of jpWorkspace.querySelectorAll('[data-regional-analytics]')) {
+                    const card = source.cloneNode(true);
+                    for (const element of [card, ...card.querySelectorAll('[id]')]) {
+                        if (element.id.startsWith('jp-')) element.id = prefix + element.id.slice(2);
+                    }
+                    if (card.classList.contains('analytics-drilldown-card')) {
+                        card.style.display = 'none';
+                        card.querySelector(`#${prefix}-drilldown-tx-list`).replaceChildren();
+                    }
+                    workspace.append(card);
                 }
             }
+            this.renderCountryAnalytics(country);
         }
-
-        if (jpWorkspace) jpWorkspace.style.display = this.analyticsCountry === 'JP' ? 'flex' : 'none';
-        if (inWorkspace) inWorkspace.style.display = this.analyticsCountry === 'IN' ? 'flex' : 'none';
-        if (deWorkspace) deWorkspace.style.display = this.analyticsCountry === 'DE' ? 'flex' : 'none';
-
-        if (this.analyticsCountry === 'JP') {
-            this.renderJapanAnalytics();
-        } else if (this.analyticsCountry === 'DE') {
-            this.renderGermanyAnalytics();
-        } else {
-            this.renderIndiaAnalytics();
-        }
-
-        if (window.lucide && typeof window.lucide.createIcons === 'function') {
-            lucide.createIcons();
-        }
+        this.refreshIcons();
     }
 
     setAnalyticsCountry(country) {
         if (!storage.getActiveCountries().includes(country)) return;
+        if (this.analyticsCountry !== country) this.closeCategoryDrilldown();
         this.analyticsCountry = country;
-        const selector = document.getElementById('analytics-country-selector');
-        if (selector) {
-            selector.querySelectorAll('.segment-btn').forEach(btn => {
-                if (btn.getAttribute('data-region') === country) {
-                    btn.classList.add('active');
-                } else {
-                    btn.classList.remove('active');
-                }
-            });
-        }
         this.renderAnalyticsPage();
-    }
-
-    renderGermanyAnalytics() {
-        const now = new Date();
-        const { periodRange, transactions: deTxs } = this.getAnalyticsSelection('DE', now);
-        const { label } = periodRange;
-
-        const expenseTxs = deTxs.filter(t => t.type === 'expense');
-        const totalExpenses = expenseTxs.reduce((s, t) => s + Number(t.amount || 0), 0);
-
-        const comparison = this.compareAnalyticsPeriods('DE', deTxs, periodRange, now);
-        const expenseChange = this.formatAnalyticsChange(comparison.expense);
-
-        const kpiExpenses = document.getElementById('de-kpi-expenses');
-        const kpiExpensesMeta = document.getElementById('de-kpi-expenses-meta');
-        if (kpiExpenses) kpiExpenses.innerText = this.formatMoney(totalExpenses, '€');
-        if (kpiExpensesMeta) {
-            kpiExpensesMeta.innerHTML = `<span class="delta-neutral">${label || 'This period'}</span>`;
-        }
-
-        const weeklyAvg = this.calculateAnalyticsWeeklyAverage(deTxs, periodRange, now);
-        const kpiWeeklyAvg = document.getElementById('de-kpi-weekly-avg');
-        if (kpiWeeklyAvg) kpiWeeklyAvg.innerText = this.formatMoney(weeklyAvg, '€');
-
-        const kpiComp = document.getElementById('de-kpi-comparison');
-        const kpiCompMeta = document.getElementById('de-kpi-comparison-meta');
-        if (kpiComp) {
-            if (expenseChange) {
-                const { magnitude, direction } = expenseChange;
-                const sign = direction > 0 ? '+' : direction < 0 ? '-' : '';
-                kpiComp.innerHTML = `<span class="${direction <= 0 ? 'text-emerald' : 'text-rose'}">${sign}${magnitude}%</span>`;
-            } else {
-                kpiComp.innerText = '--';
-            }
-        }
-        if (kpiCompMeta) {
-            const label = expenseChange ? comparison.label : (comparison.label ? 'No prior spending baseline' : 'No comparison available');
-            kpiCompMeta.innerHTML = `<span class="text-faint">${label}</span>`;
-        }
-
-        const kpiCount = document.getElementById('de-kpi-count');
-        if (kpiCount) kpiCount.innerText = String(deTxs.length);
-
-        // Render recent German transactions list
-        const recentContainer = document.getElementById('de-recent-tx-list');
-        if (recentContainer) {
-            const recent = expenseTxs.slice(0, 5);
-            if (recent.length === 0) {
-                recentContainer.innerHTML = `<p class="text-muted text-sm" style="text-align: center; padding: 24px 0;">No German expense records found for this period.</p>`;
-            } else {
-                recentContainer.innerHTML = recent.map(tx => this.getTransactionHtml(tx, true, true)).join('');
-            }
-        }
     }
 
     setAnalyticsPeriod(period) {
@@ -7284,8 +7222,9 @@ class App {
         const periodCtrl = document.getElementById('analytics-period-control');
         if (periodCtrl) {
             periodCtrl.querySelectorAll('.segment-btn').forEach(btn => {
-                if (btn.getAttribute('data-period') === period) btn.classList.add('active');
-                else btn.classList.remove('active');
+                const selected = btn.dataset.period === period;
+                btn.classList.toggle('active', selected);
+                btn.setAttribute('aria-pressed', String(selected));
             });
         }
         this.renderAnalyticsPage();
@@ -7342,13 +7281,6 @@ class App {
         }
     }
 
-    getAnalyticsSelection(region, now) {
-        const periodRange = this.getAnalyticsPeriodRange(this.analyticsPeriod, now);
-        const { startDate, endDate } = periodRange;
-        const transactions = walletManager.getTransactions({ region, startDate, endDate });
-        return { periodRange, transactions };
-    }
-
     getAnalyticsUtcDay(date) {
         return getTransactionUtcDay(date);
     }
@@ -7372,21 +7304,12 @@ class App {
         const { startDate, endDate, prevStartDate, prevEndDate } = this.getAnalyticsComparisonRange(this.analyticsPeriod, periodRange, now);
         if (!prevStartDate) return { income: null, expense: null, label: null };
 
-        const sumByType = (txs, start, end) => {
-            const totals = { income: 0, expense: 0 };
-            for (const tx of txs) {
-                if (tx.type !== 'income' && tx.type !== 'expense') continue;
-                if (!Number.isFinite(this.getAnalyticsUtcDay(tx.date)) || tx.date < start || tx.date > end) continue;
-                totals[tx.type] += Number(tx.amount || 0);
-            }
-            return totals;
-        };
-        const previousTxs = walletManager.getTransactions({ region, startDate: prevStartDate, endDate: prevEndDate });
-        const current = sumByType(transactions, startDate, endDate);
-        const previous = sumByType(previousTxs, prevStartDate, prevEndDate);
+        const previousTxs = walletManager.getTransactions({ startDate: prevStartDate, endDate: prevEndDate });
+        const current = walletManager.getRegionalCashFlow(region, transactions.filter(tx => tx.date >= startDate && tx.date <= endDate));
+        const previous = walletManager.getRegionalCashFlow(region, previousTxs);
         return {
-            income: this.calculateAnalyticsPercentageChange(current.income, previous.income),
-            expense: this.calculateAnalyticsPercentageChange(current.expense, previous.expense),
+            income: this.calculateAnalyticsPercentageChange(current.ordinaryIncome, previous.ordinaryIncome),
+            expense: this.calculateAnalyticsPercentageChange(current.ordinaryExpense, previous.ordinaryExpense),
             label: this.analyticsPeriod === 'last-month' ? 'vs previous month' : 'vs previous equal-length period'
         };
     }
@@ -7407,99 +7330,115 @@ class App {
         return { magnitude, direction: magnitude === '0.0' ? 0 : Math.sign(change) };
     }
 
-    calculateAnalyticsWeeklyAverage(transactions, { startDate, endDate }, now = new Date()) {
-        const today = this.getAnalyticsUtcDay(getLocalDateString(now));
-        const lastDay = endDate === null ? today : Math.min(today, this.getAnalyticsUtcDay(endDate));
-        const allTime = startDate === null;
-        let firstDay = allTime ? Infinity : this.getAnalyticsUtcDay(startDate);
-        if (!Number.isFinite(lastDay) || (!allTime && !Number.isFinite(firstDay))) return 0;
+    renderCountryAnalytics(country) {
+        const { code, currency, fractionDigits } = country;
+        const prefix = code.toLowerCase();
+        const element = name => document.getElementById(`${prefix}-${name}`);
+        const now = new Date();
+        const periodRange = this.getAnalyticsPeriodRange(this.analyticsPeriod, now);
+        const { startDate, endDate } = periodRange;
+        const transactions = walletManager.getTransactions({ startDate, endDate });
+        const expenseTxs = transactions.filter(tx => {
+            const wallet = storage.state.wallets?.[tx.walletId];
+            return tx.type === 'expense' && (tx.region || wallet?.region) === code &&
+                CountryConfig.getCurrency(tx.currency || wallet?.currency || currency) === currency;
+        });
+        const { ordinaryIncome, ordinaryExpense, netCashFlow } = walletManager.getRegionalCashFlow(code, transactions);
+        const comparison = this.compareAnalyticsPeriods(code, transactions, periodRange, now);
 
-        let expenses = 0;
-        for (const tx of transactions) {
-            const day = this.getAnalyticsUtcDay(tx.date);
-            if (!Number.isFinite(day) || day > lastDay) continue;
-            if (allTime) firstDay = Math.min(firstDay, day);
-            if (day < firstDay || tx.type !== 'expense') continue;
-
-            const amount = Number(tx.amount || 0);
-            if (Number.isFinite(amount)) expenses += amount;
+        element('kpi-income').textContent = this.formatMoney(ordinaryIncome, currency);
+        element('kpi-expenses').textContent = this.formatMoney(ordinaryExpense, currency);
+        const net = element('kpi-savings');
+        net.textContent = this.formatMoney(Math.abs(netCashFlow), currency, { prefix: netCashFlow >= 0 ? '+' : '-' });
+        net.classList.toggle('text-emerald', !this.isPrivacyHidden && netCashFlow >= 0);
+        net.classList.toggle('text-rose', !this.isPrivacyHidden && netCashFlow < 0);
+        for (const [metric, amount, name] of [['income', comparison.income, 'income'], ['expenses', comparison.expense, 'spending']]) {
+            const delta = element(`kpi-${metric}-delta`);
+            const change = this.formatAnalyticsChange(amount);
+            if (!change) {
+                delta.textContent = comparison.label ? `No prior ${name} baseline` : 'No comparison available';
+                continue;
+            }
+            const favorable = metric === 'income' ? change.direction >= 0 : change.direction <= 0;
+            const sign = change.direction > 0 ? '+' : change.direction < 0 ? '−' : '';
+            delta.innerHTML = `<span class="${favorable ? 'delta-positive' : 'delta-negative'}">${sign}${change.magnitude}%</span> ${comparison.label}`;
         }
 
-        if (firstDay > lastDay) return 0;
-        const elapsedWeeks = (lastDay - firstDay + 1) / 7;
-        const average = expenses / elapsedWeeks;
-        return Number.isFinite(average) ? average : 0;
+        if (code === 'JP') this.syncJapanAnalyticsPreferences();
+        const analyticalTxs = code === 'JP' ? expenseTxs.filter(tx => !this.jpExclusions.has(tx.categoryId)) : expenseTxs;
+        const scale = 10 ** fractionDigits;
+        const categories = new Map((storage.state.categories?.[code] || []).map(cat => [cat.id, cat.name]));
+        const categoryTotals = new Map();
+        for (const tx of analyticalTxs) {
+            const id = tx.categoryId || null;
+            categoryTotals.set(id, (categoryTotals.get(id) || 0) + Math.round(Number(tx.amount || 0) * scale));
+        }
+        const activeCats = [...categoryTotals].filter(([, amount]) => amount !== 0)
+            .map(([id, amount]) => ({ id, name: categories.get(id) || 'Uncategorized / Historical', amount: amount / scale }))
+            .sort((a, b) => b.amount - a.amount);
+        const analyticalExpenses = [...categoryTotals.values()].reduce((total, cents) => total + cents, 0) / scale;
+        const description = { daily: 'Expenses by day', weekly: 'Calendar weeks starting Monday', monthly: 'Expenses by calendar month' };
+        element('trend-description').textContent = analyticalTxs.length ? description[this.analyticsGranularity] : 'No expenses in this period.';
+        element('trend-granularity-control').querySelectorAll('button').forEach(button => {
+            const selected = button.dataset.granularity === this.analyticsGranularity;
+            button.classList.toggle('active', selected);
+            button.setAttribute('aria-pressed', String(selected));
+        });
+        const openCategory = cat => this.openCategoryDrilldown(cat.id);
+        if (typeof charts !== 'undefined') {
+            charts.renderAnalyticsTrend(country, this.analyticsGranularity, analyticalTxs, startDate, endDate);
+            charts.renderAnalyticsDonut(country, activeCats, cat => {
+                if (categories.has(cat.id)) openCategory(cat);
+            });
+        }
+
+        element('category-count-label').textContent = `${activeCats.length} ${activeCats.length === 1 ? 'category' : 'categories'}`;
+        const ranking = element('category-ranking-list');
+        ranking.innerHTML = activeCats.map((cat, index) => {
+            const name = this.escapeHtml(cat.name);
+            const share = analyticalExpenses > 0 ? (cat.amount / analyticalExpenses) * 100 : 0;
+            const color = ['#3e63dd', '#9B794B', '#34d399', '#f97316', '#06b6d4'][index % 5];
+            const interactive = categories.has(cat.id);
+            const tag = interactive ? 'button' : 'div';
+            return `<${tag} class="category-rank-row" ${interactive ? 'type="button"' : ''}>
+                <div class="category-rank-top">
+                    <div class="category-rank-info"><span class="category-dot" style="background:${color}"></span><span class="category-name">${name}</span></div>
+                    <div class="category-amount-wrap">
+                        <span class="category-amount privacy-blur">${this.formatMoney(cat.amount, currency)}</span>
+                        <span class="category-pct">${share.toFixed(1)}%</span>
+                    </div>
+                </div>
+                <div class="category-bar-bg"><div class="category-bar-fill" style="width:${Math.min(100, Math.max(0, share))}%;background:${color}"></div></div>
+            </${tag}>`;
+        }).join('') || '<p class="text-muted text-sm">No category expenses in this period.</p>';
+        [...ranking.children].forEach((row, index) => {
+            if (row.tagName === 'BUTTON') row.addEventListener('click', () => openCategory(activeCats[index]));
+        });
+
+        const budget = element('budget-perf-body');
+        const monthKey = startDate?.slice(0, 7);
+        const archived = storage.state.closedMonths?.[monthKey];
+        const isSingleMonth = monthKey && endDate.slice(0, 7) === monthKey;
+        const historical = isSingleMonth && archived?.status === 'closed';
+        const showBudget = isSingleMonth && (historical ? archived[`${code}BudgetEnabled`] !== false :
+            monthKey === storage.state.currentMonthKey && storage.isBudgetEnabled(code));
+        const available = showBudget ? (historical ? new FinancialPrintReport(this, storage.state).monthlyBudget(code, archived, false) :
+            storage.getTotalAvailableBudget(code)) : null;
+        budget.parentElement.classList.toggle('hidden', !showBudget);
+        budget.innerHTML = !showBudget ? '' : available == null
+            ? '<p class="text-muted text-sm">Historical budget settings are unavailable.</p>'
+            : `<dl class="month-review-totals">
+                <div><dt>Available budget</dt><dd>${this.formatMoney(available, currency)}</dd></div>
+                <div><dt>Spending</dt><dd>${this.formatMoney(ordinaryExpense, currency)}</dd></div>
+            </dl>`;
+
+        this.renderCategoryDrilldownView(analyticalTxs);
+        if (code === 'JP') this.renderJapanAnalyticsDetails(expenseTxs, ordinaryExpense, analyticalExpenses, activeCats, comparison);
     }
 
-    renderJapanAnalytics() {
-        this.syncJapanAnalyticsPreferences();
-        const now = new Date();
-        const { periodRange, transactions: jpTxs } = this.getAnalyticsSelection('JP', now);
-        const { startDate, endDate } = periodRange;
-
-        const expenseTxs = jpTxs.filter(t => t.type === 'expense');
-        const { ordinaryIncome: totalIncome, ordinaryExpense: totalExpenses, netCashFlow } =
-            walletManager.getRegionalCashFlow('JP', walletManager.getTransactions({ startDate, endDate }));
-
-        // Analytical spending (excluding configured lifestyle categories)
-        const budgeting = storage.isBudgetEnabled('JP');
-        const analyticalTxs = budgeting ? expenseTxs.filter(t => !this.jpExclusions.has(t.categoryId)) : expenseTxs;
-        const analyticalExpenses = analyticalTxs.reduce((s, t) => s + Number(t.amount || 0), 0);
+    renderJapanAnalyticsDetails(expenseTxs, totalExpenses, analyticalExpenses, activeCats, comparison) {
         const excludedDiff = totalExpenses - analyticalExpenses;
-
-        const netSavings = totalIncome - totalExpenses;
-        const savingsRate = totalIncome > 0 ? ((netSavings / totalIncome) * 100).toFixed(1) : '0';
-
-        const comparison = this.compareAnalyticsPeriods('JP', jpTxs, periodRange, now);
-        const incomeChange = this.formatAnalyticsChange(comparison.income);
         const expenseChange = this.formatAnalyticsChange(comparison.expense);
-
-        // 3. Update KPI Elements
-        const kpiIncome = document.getElementById('jp-kpi-income');
-        const kpiIncomeDelta = document.getElementById('jp-kpi-income-delta');
-        if (kpiIncome) kpiIncome.innerText = this.formatMoney(totalIncome, '¥');
-        if (kpiIncomeDelta) {
-            if (incomeChange) {
-                const { magnitude, direction } = incomeChange;
-                const arrow = direction > 0 ? '↑ ' : direction < 0 ? '↓ ' : '';
-                kpiIncomeDelta.innerHTML = `<span class="${direction >= 0 ? 'delta-positive' : 'delta-negative'}">${arrow}${magnitude}%</span> ${comparison.label}`;
-            } else {
-                kpiIncomeDelta.innerHTML = `<span class="delta-neutral">-- · ${comparison.label ? 'No prior income baseline' : 'No comparison available'}</span>`;
-            }
-        }
-
-        const kpiExpenses = document.getElementById('jp-kpi-expenses');
-        const kpiExpensesDelta = document.getElementById('jp-kpi-expenses-delta');
-        if (kpiExpenses) kpiExpenses.innerText = this.formatMoney(totalExpenses, '¥');
-        if (kpiExpensesDelta) {
-            if (expenseChange) {
-                const { magnitude, direction } = expenseChange;
-                const arrow = direction > 0 ? '↑ ' : direction < 0 ? '↓ ' : '';
-                kpiExpensesDelta.innerHTML = `<span class="${direction <= 0 ? 'delta-positive' : 'delta-negative'}">${arrow}${magnitude}%</span> ${comparison.label}`;
-            } else {
-                kpiExpensesDelta.innerHTML = `<span class="delta-neutral">-- · ${comparison.label ? 'No prior spending baseline' : 'No comparison available'}</span>`;
-            }
-        }
-
-        const kpiSavings = document.getElementById('jp-kpi-savings');
-        if (kpiSavings) {
-            kpiSavings.innerText = this.formatMoney(Math.abs(netCashFlow), '¥', { prefix: netCashFlow >= 0 ? '+' : '-' });
-            kpiSavings.className = `kpi-value privacy-blur${this.isPrivacyHidden ? '' : (netCashFlow >= 0 ? ' text-emerald' : ' text-rose')}`;
-        }
-
-        const kpiSavingsRate = document.getElementById('jp-kpi-savings-rate');
-        const kpiSavingsRateMeta = document.getElementById('jp-kpi-savings-rate-meta');
-        if (kpiSavingsRate) kpiSavingsRate.innerText = `${savingsRate}%`;
-        if (kpiSavingsRateMeta) {
-            if (Number(savingsRate) >= 20) {
-                kpiSavingsRateMeta.innerHTML = `<span class="delta-positive">Healthy</span> • Target &gt; 20%`;
-            } else if (Number(savingsRate) > 0) {
-                kpiSavingsRateMeta.innerHTML = `<span class="text-orange">Moderate</span> • Target &gt; 20%`;
-            } else {
-                kpiSavingsRateMeta.innerHTML = `<span class="delta-negative">Deficit</span> • Spending exceeds income`;
-            }
-        }
-
         // 4. Update Lifestyle Exclusions Banner
         const exclusionsChips = document.getElementById('jp-exclusions-chips');
         const statTotalExpenses = document.getElementById('jp-stat-total-expenses');
@@ -7512,11 +7451,9 @@ class App {
         if (statExcludedDiff) statExcludedDiff.innerText = this.formatMoney(Math.abs(excludedDiff), '¥', { prefix: excludedDiff < 0 ? '+' : '-' });
         if (statExcludedDiffWrap) statExcludedDiffWrap.style.display = excludedDiff !== 0 ? 'flex' : 'none';
 
-        document.getElementById('analytics-customize-analysis')?.classList.toggle('hidden', !budgeting);
-        const jpCategories = new Map((budgeting ? storage.state.categories?.JP || [] : [])
+        const jpCategories = new Map((storage.state.categories?.JP || [])
             .filter(cat => cat?.id).map(cat => [cat.id, cat]));
-        if (exclusionsChips && !budgeting) exclusionsChips.replaceChildren();
-        if (exclusionsChips && budgeting) {
+        if (exclusionsChips) {
             // Selectable candidate categories for lifestyle exclusion
             const candidateCats = [...jpCategories.values()].filter(c => {
                 return c.id === 'jp-food' || c.id === 'jp-dining' || c.id === 'jp-shopping' ||
@@ -7539,110 +7476,13 @@ class App {
             exclusionsChips.innerHTML = chipsHtml;
         }
 
-        // 5. Render Spending Trend Chart
-        if (typeof charts !== 'undefined' && typeof charts.renderJpSpendingTrend === 'function') {
-            const trendStart = startDate || jpTxs.at(-1)?.date;
-            charts.renderJpSpendingTrend(this.jpTrendGranularity, analyticalTxs, trendStart, endDate);
-        }
-
-        // 6. Category Breakdown & Ranking List
-        const categoryTotals = new Map();
-        for (const tx of analyticalTxs) {
-            const id = jpCategories.has(tx.categoryId) ? tx.categoryId : null;
-            categoryTotals.set(id, (categoryTotals.get(id) || 0) + Number(tx.amount || 0));
-        }
-        const activeCats = !Number.isFinite(analyticalExpenses) || analyticalExpenses === 0 ? [] : [...categoryTotals]
-            .filter(([, amount]) => amount !== 0)
-            .map(([id, amount]) => ({ id, name: jpCategories.get(id)?.name || (budgeting ? 'Uncategorized / Historical' : 'Expenses'), amount }))
-            .sort((a, b) => b.amount - a.amount);
-
-        const catRankingList = document.getElementById('jp-category-ranking-list');
-        const catCountLabel = document.getElementById('jp-category-count-label');
-        if (catCountLabel) catCountLabel.innerText = `${activeCats.length} ${activeCats.length === 1 ? 'category' : 'categories'}`;
-
-        if (catRankingList) {
-            if (activeCats.length === 0) {
-                catRankingList.innerHTML = '<p class="text-muted text-sm text-center" style="padding: 24px;">No category expenses in this period.</p>';
-            } else {
-                const baseColors = [
-                    '#3e63dd', '#bf5af2', '#34d399', '#f97316', '#06b6d4',
-                    '#fb7185', '#eab308', '#9333ea', '#0ea5e9', '#f43f5e'
-                ];
-                let rankingHtml = '';
-                activeCats.forEach((cat, idx) => {
-                    const share = analyticalExpenses > 0 ? (cat.amount / analyticalExpenses) * 100 : 0;
-                    const pct = analyticalExpenses > 0 ? `${share.toFixed(1).replace(/^-0\.0$/, '0.0')}%` : '--';
-                    const name = this.escapeHtml(cat.name);
-                    const drilldown = cat.id === null ? 'style="cursor: default"' :
-                        `data-category-id="${this.escapeHtml(cat.id)}" onclick="app.openCategoryDrilldown(this.dataset.categoryId)" title="Inspect transactions for ${name}"`;
-                    const color = baseColors[idx % baseColors.length];
-
-                    rankingHtml += `
-                        <div class="category-rank-row" ${drilldown}>
-                            <div class="category-rank-top">
-                                <div class="category-rank-info">
-                                    <span class="category-dot" style="background: ${color};"></span>
-                                    <span class="category-name">${name}</span>
-                                </div>
-                                <div class="category-amount-wrap">
-                                    <span class="category-amount privacy-blur">${this.formatMoney(cat.amount, '¥')}</span>
-                                    <span class="category-pct">${pct}</span>
-                                </div>
-                            </div>
-                            <div class="category-bar-bg">
-                                <div class="category-bar-fill" style="width: ${Math.min(100, Math.max(0, share))}%; background: ${color};"></div>
-                            </div>
-                        </div>
-                    `;
-                });
-                catRankingList.innerHTML = rankingHtml;
-            }
-        }
-
-        // Render Donut Chart
-        if (typeof charts !== 'undefined' && typeof charts.renderJpCategoryDonut === 'function') {
-            charts.renderJpCategoryDonut(activeCats, (cat) => this.openCategoryDrilldown(cat.id));
-        }
-
-        // 7. Category Drilldown view (if active)
-        if (budgeting) this.renderCategoryDrilldownView(analyticalTxs);
-        else this.closeCategoryDrilldown();
-
-        // 8. Budget Performance
-        const budgetBody = document.getElementById('jp-budget-perf-body');
-        budgetBody?.parentElement.classList.toggle('hidden', !budgeting);
-        if (budgetBody && budgeting) {
-            const jpBudget = storage.state?.jpTotalBudget || 0;
-            const remainingBudget = Math.max(0, jpBudget - totalExpenses);
-            const budgetPct = jpBudget > 0 ? Math.min(100, (totalExpenses / jpBudget) * 100).toFixed(1) : 0;
-            const barClass = budgetPct > 90 ? 'neon-danger' : (budgetPct > 75 ? 'neon-warn' : 'neon-safe');
-
-            budgetBody.innerHTML = `
-                <div style="display: flex; justify-content: space-between; align-items: baseline;">
-                    <span class="text-sm text-secondary">Allocated Monthly Budget</span>
-                    <span class="text-sm font-bold text-primary privacy-blur">${this.formatMoney(jpBudget, '¥')}</span>
-                </div>
-                <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 4px;">
-                    <span class="text-xs text-muted">Actual Spending: <strong class="privacy-blur text-primary">${this.formatMoney(totalExpenses, '¥')}</strong></span>
-                    <span class="text-xs text-muted">Remaining: <strong class="privacy-blur text-emerald">${this.formatMoney(remainingBudget, '¥')}</strong></span>
-                </div>
-                <div class="neon-bar-bg" style="margin-top: 8px;">
-                    <div class="neon-bar-fill ${barClass}" style="width: ${budgetPct}%"></div>
-                </div>
-                <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--text-faint); margin-top: 4px;">
-                    <span>${budgetPct}% consumed</span>
-                    <span>${100 - Number(budgetPct) > 0 ? (100 - Number(budgetPct)).toFixed(1) + '% cushion' : 'Budget exhausted'}</span>
-                </div>
-            `;
-        }
-
         // 9. Data-Supported Financial Observations / Insights
         const insightsList = document.getElementById('jp-insights-list');
         if (insightsList) {
             let insightsHtml = '';
 
             // Insight 1: Top Category
-            if (budgeting && analyticalExpenses > 0 && activeCats.length > 0) {
+            if (analyticalExpenses > 0 && activeCats.length > 0) {
                 const topCat = activeCats[0];
                 const topName = this.escapeHtml(topCat.name);
                 const topPct = ((topCat.amount / analyticalExpenses) * 100).toFixed(1);
@@ -7669,7 +7509,7 @@ class App {
                         </div>
                         <div class="insight-content">
                             <span class="insight-title">${this.escapeHtml(title)}</span>
-                            <p class="insight-desc">Outflows are ${change} ${comparison.label}.</p>
+                            <p class="insight-desc">Spending is ${change} ${comparison.label}.</p>
                         </div>
                     </div>
                 `;
@@ -7684,23 +7524,12 @@ class App {
                             <div class="insight-icon"><i data-lucide="alert-circle"></i></div>
                             <div class="insight-content">
                                 <span class="insight-title">Peak Transaction Outlay</span>
-                                <p class="insight-desc">Largest single transaction was <span class="privacy-blur">${this.formatMoney(maxTx.amount, '¥')}</span> on ${this.escapeHtml(maxTx.date)} (${this.escapeHtml(maxTx.note || (budgeting ? this.getTransactionCategory(maxTx) : 'Expense'))}).</p>
+                                <p class="insight-desc">Largest single transaction was <span class="privacy-blur">${this.formatMoney(maxTx.amount, '¥')}</span> on ${this.escapeHtml(maxTx.date)} (${this.escapeHtml(maxTx.note || this.getTransactionCategory(maxTx))}).</p>
                             </div>
                         </div>
                     `;
                 }
             }
-
-            // Insight 4: Savings Rate
-            insightsHtml += `
-                <div class="insight-item">
-                    <div class="insight-icon"><i data-lucide="piggy-bank"></i></div>
-                    <div class="insight-content">
-                        <span class="insight-title">Savings Rate Evaluation: ${savingsRate}%</span>
-                        <p class="insight-desc">${Number(savingsRate) >= 20 ? 'Your savings rate meets target SaaS wealth-accumulation standards (>20%).' : 'Savings rate is below the recommended 20% target. Review lifestyle exclusions and discretionary spending.'}</p>
-                    </div>
-                </div>
-            `;
 
             insightsList.innerHTML = insightsHtml;
         }
@@ -7723,7 +7552,6 @@ class App {
     }
 
     async toggleCategoryExclusion(catId) {
-        if (!storage.isBudgetEnabled('JP')) return;
         const userId = storage.currentUserId;
         // Serialize clicks even when Storage uses its fallback lock.
         while (this.jpExclusionSave) await this.jpExclusionSave;
@@ -7744,29 +7572,23 @@ class App {
 
         if (storage.currentUserId !== userId) return;
         if (!saved) this.showToast('Could not save the category exclusion. Please try again.', 'error');
-        if (this.analyticsCountry === 'JP') this.renderJapanAnalytics();
+        if (this.analyticsCountry === 'JP') this.renderAnalyticsPage();
         else this.syncJapanAnalyticsPreferences();
     }
 
-    setJpTrendGranularity(granularity) {
-        this.jpTrendGranularity = granularity;
-        const ctrl = document.getElementById('jp-trend-granularity-control');
-        if (ctrl) {
-            ctrl.querySelectorAll('.segment-btn').forEach(btn => {
-                if (btn.getAttribute('data-granularity') === granularity) btn.classList.add('active');
-                else btn.classList.remove('active');
-            });
-        }
-        this.renderJapanAnalytics();
+    setAnalyticsGranularity(granularity) {
+        if (!['daily', 'weekly', 'monthly'].includes(granularity)) return;
+        this.analyticsGranularity = granularity;
+        this.renderAnalyticsPage();
     }
 
     openCategoryDrilldown(catId) {
-        if (!storage.isBudgetEnabled('JP') || catId == null || this.getJapanExclusions(storage.state).includes(catId)) return;
+        if (catId == null || (this.analyticsCountry === 'JP' && this.jpExclusions.has(catId))) return;
         this.selectedDrilldownCategoryId = catId;
-        const drilldownSection = document.getElementById('jp-drilldown-section');
+        const drilldownSection = document.getElementById(`${this.analyticsCountry.toLowerCase()}-drilldown-section`);
         if (drilldownSection) {
             drilldownSection.style.display = 'block';
-            this.renderJapanAnalytics();
+            this.renderAnalyticsPage();
             if (this.selectedDrilldownCategoryId !== null) {
                 drilldownSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             }
@@ -7775,144 +7597,27 @@ class App {
 
     closeCategoryDrilldown() {
         this.selectedDrilldownCategoryId = null;
-        const drilldownSection = document.getElementById('jp-drilldown-section');
-        if (drilldownSection) drilldownSection.style.display = 'none';
-        const listEl = document.getElementById('jp-drilldown-tx-list');
-        if (listEl) listEl.replaceChildren();
+        const prefix = this.analyticsCountry.toLowerCase();
+        const drawer = document.getElementById(`${prefix}-drilldown-section`);
+        if (drawer) drawer.style.display = 'none';
+        document.getElementById(`${prefix}-drilldown-tx-list`)?.replaceChildren();
     }
 
-    renderCategoryDrilldownView(analyticalTxs) {
-        const drilldownSection = document.getElementById('jp-drilldown-section');
-        if (!drilldownSection || !this.selectedDrilldownCategoryId) return;
-        if (this.jpExclusions.has(this.selectedDrilldownCategoryId)) {
+    renderCategoryDrilldownView(transactions) {
+        const id = this.selectedDrilldownCategoryId;
+        if (!id) return;
+        const region = this.analyticsCountry;
+        const prefix = region.toLowerCase();
+        if (region === 'JP' && this.jpExclusions.has(id)) {
             this.closeCategoryDrilldown();
             return;
         }
-
-        const catName = this.getCategoryName(this.selectedDrilldownCategoryId, 'JP');
-        const catTxs = analyticalTxs.filter(t => t.categoryId === this.selectedDrilldownCategoryId);
-
-        const titleEl = document.getElementById('jp-drilldown-title');
-        const subtitleEl = document.getElementById('jp-drilldown-subtitle');
-        const listEl = document.getElementById('jp-drilldown-tx-list');
-
-        if (titleEl) titleEl.innerText = `${catName} Transactions`;
-        if (subtitleEl) subtitleEl.innerText = `${catTxs.length} ${catTxs.length === 1 ? 'transaction' : 'transactions'} found`;
-
-        if (listEl) {
-            if (catTxs.length === 0) {
-                listEl.innerHTML = '<p class="text-muted text-sm text-center" style="padding: 16px;">No transactions recorded in this period.</p>';
-            } else {
-                let html = '';
-                catTxs.forEach(tx => {
-                    const amount = Number(tx.amount || 0);
-                    const prefix = amount < 0 ? '+' : amount > 0 ? '-' : '';
-                    html += `
-                        <div class="ledger-tx-row" data-transaction-id="${this.escapeHtml(tx.id)}" onclick="app.openTransactionDetail(this.dataset.transactionId)">
-                            <div class="ledger-tx-left">
-                                <div class="tx-type-icon expense"><i data-lucide="arrow-up-right"></i></div>
-                                <div class="ledger-tx-details">
-                                    <div class="ledger-tx-primary-line">
-                                        <span class="ledger-tx-title">${this.escapeHtml(tx.note || catName)}</span>
-                                    </div>
-                                    <div class="tx-meta-pills">
-                                        <span class="tx-pill">${this.escapeHtml(tx.date)}</span>
-                                        <span class="tx-pill">${this.escapeHtml(this.getWalletName(tx.walletId))}</span>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="ledger-tx-right">
-                                <span class="ledger-tx-amount expense privacy-blur">${this.formatMoney(Math.abs(amount), this.escapeHtml(tx.currency || '¥'), { prefix })}</span>
-                            </div>
-                        </div>
-                    `;
-                });
-                listEl.innerHTML = html;
-            }
-        }
-    }
-
-    renderIndiaAnalytics() {
-        const now = new Date();
-        const { periodRange, transactions: inTxs } = this.getAnalyticsSelection('IN', now);
-
-        const inExpenses = inTxs.filter(t => t.type === 'expense');
-        const totalExpenses = inExpenses.reduce((s, t) => s + Number(t.amount || 0), 0);
-        const txCount = inTxs.length;
-
-        const weeklyAvg = this.calculateAnalyticsWeeklyAverage(inTxs, periodRange, now);
-
-        const comparison = this.compareAnalyticsPeriods('IN', inTxs, periodRange, now);
-        const expenseChange = this.formatAnalyticsChange(comparison.expense);
-
-        // Update India KPI elements
-        const kpiExpenses = document.getElementById('in-kpi-expenses');
-        const kpiWeeklyAvg = document.getElementById('in-kpi-weekly-avg');
-        const kpiComparison = document.getElementById('in-kpi-comparison');
-        const kpiComparisonMeta = document.getElementById('in-kpi-comparison-meta');
-        const kpiCount = document.getElementById('in-kpi-count');
-
-        if (kpiExpenses) kpiExpenses.innerText = this.formatMoney(totalExpenses, '₹');
-        if (kpiWeeklyAvg) kpiWeeklyAvg.innerText = this.formatMoney(weeklyAvg, '₹');
-        if (kpiCount) kpiCount.innerText = txCount;
-
-        if (kpiComparison) {
-            if (expenseChange) {
-                const { magnitude, direction } = expenseChange;
-                const arrow = direction > 0 ? '↑ ' : direction < 0 ? '↓ ' : '';
-                kpiComparison.innerHTML = `<span class="${direction <= 0 ? 'delta-positive' : 'delta-negative'}">${arrow}${magnitude}%</span>`;
-            } else {
-                kpiComparison.innerText = '--';
-            }
-        }
-        if (kpiComparisonMeta) kpiComparisonMeta.innerText = expenseChange ? comparison.label : (comparison.label ? 'No prior spending baseline' : 'No comparison available');
-
-        // Render India Weekly Spending Trend
-        if (typeof charts !== 'undefined' && typeof charts.renderInSpendingTrend === 'function') {
-            charts.renderInSpendingTrend(inTxs, this.analyticsPeriod);
-        }
-
-        // Render Recent India Transactions
-        const recentList = document.getElementById('in-recent-tx-list');
-        if (recentList) {
-            const latestIndian = inTxs.slice(0, 8);
-            if (latestIndian.length === 0) {
-                recentList.innerHTML = '<p class="text-muted text-sm text-center" style="padding: 24px;">No Indian transactions recorded in this period.</p>';
-            } else {
-                let html = '';
-                latestIndian.forEach(tx => {
-                    const showCategory = tx.type !== 'expense' || this.showExpenseCategory(tx);
-                    const categoryName = showCategory ? this.getTransactionCategory(tx) : 'Expense';
-                    let sign = tx.type === 'income' ? '+' : '-';
-                    let typeCls = tx.type === 'income' ? 'income' : 'expense';
-                    html += `
-                        <div class="ledger-tx-row" data-transaction-id="${this.escapeHtml(tx.id)}" onclick="app.openTransactionDetail(this.dataset.transactionId)">
-                            <div class="ledger-tx-left">
-                                <div class="tx-type-icon ${typeCls}"><i data-lucide="${tx.type === 'income' ? 'arrow-down-left' : 'arrow-up-right'}"></i></div>
-                                <div class="ledger-tx-details">
-                                    <div class="ledger-tx-primary-line">
-                                        <span class="ledger-tx-title">${this.escapeHtml(tx.note || categoryName)}</span>
-                                    </div>
-                                    <div class="tx-meta-pills">
-                                        <span class="tx-pill">${this.escapeHtml(tx.date)}</span>
-                                        <span class="tx-pill">${this.escapeHtml(this.getWalletName(tx.walletId))}</span>
-                                        ${showCategory ? `<span class="tx-pill">${this.escapeHtml(categoryName)}</span>` : ''}
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="ledger-tx-right">
-                                <span class="ledger-tx-amount ${typeCls} privacy-blur">${this.formatMoney(tx.amount, tx.currency || '₹', { prefix: sign })}</span>
-                            </div>
-                        </div>
-                    `;
-                });
-                recentList.innerHTML = html;
-            }
-        }
-
-        if (window.lucide && typeof window.lucide.createIcons === 'function') {
-            lucide.createIcons();
-        }
+        const matches = transactions.filter(tx => tx.categoryId === id);
+        document.getElementById(`${prefix}-drilldown-title`).textContent = `${this.getCategoryName(id, region)} transactions`;
+        document.getElementById(`${prefix}-drilldown-subtitle`).textContent =
+            `${matches.length} ${matches.length === 1 ? 'transaction' : 'transactions'} found`;
+        document.getElementById(`${prefix}-drilldown-tx-list`).innerHTML = matches.map(tx => this.getTransactionHtml(tx, true, true)).join('')
+            || '<p class="text-muted text-sm">No transactions recorded in this period.</p>';
     }
 
     viewTransactionsWithFilter(filterObj = {}) {
@@ -8026,11 +7731,6 @@ class App {
         const cacheKey = `${this.reportRegion}_${this.reportMonthKey}`;
         const now = new Date().toLocaleString();
 
-        if (!storage.state.reportSnapshots) {
-            storage.state.reportSnapshots = {};
-        }
-        this.reportSnapshotsCache = storage.state.reportSnapshots;
-
         const allTxs = storage.state.transactions || [];
         const reportTxs = allTxs.filter(tx => tx.region === this.reportRegion && this.isTransactionInMonth(tx, this.reportMonthKey));
         let expTotal = 0;
@@ -8040,37 +7740,37 @@ class App {
             else if (t.type === 'income') incTotal += Number(t.amount || 0);
         });
 
-        if (!this.reportSnapshotsCache[cacheKey]) {
-            this.reportSnapshotsCache[cacheKey] = {
-                generatedAt: now,
-                refreshedAt: now,
-                revisionsCount: 1,
-                revisions: [
-                    { rev: 1, timestamp: now, txCount: reportTxs.length, totalExpense: expTotal, totalIncome: incTotal }
-                ],
-                log: [`Initial calculation generated at ${now} (${reportTxs.length} transactions)`]
-            };
-        } else {
-            const entry = this.reportSnapshotsCache[cacheKey];
-            entry.refreshedAt = now;
-            entry.revisionsCount = (entry.revisionsCount || 1) + 1;
-            entry.revisions = entry.revisions || [];
-            entry.revisions.unshift({
-                rev: entry.revisionsCount,
-                timestamp: now,
-                txCount: reportTxs.length,
-                totalExpense: expTotal,
-                totalIncome: incTotal
-            });
-            if (entry.revisions.length > 10) entry.revisions.pop();
-            entry.log = entry.log || [];
-            entry.log.unshift(`Refreshed from continuous ledger at ${now} (Rev ${entry.revisionsCount}, ${reportTxs.length} txs)`);
-            if (entry.log.length > 10) entry.log.pop();
-        }
-
-        const cache = this.reportSnapshotsCache;
-        await storage.runExclusive(async (state) => {
-            state.reportSnapshots = cache;
+        const generated = this.reportSnapshotsCache[cacheKey];
+        await storage.runExclusive(state => {
+            const snapshots = state.reportSnapshots ||= {};
+            if (!snapshots[cacheKey] && generated) snapshots[cacheKey] = structuredClone(generated);
+            if (!snapshots[cacheKey]) {
+                snapshots[cacheKey] = {
+                    generatedAt: now,
+                    refreshedAt: now,
+                    revisionsCount: 1,
+                    revisions: [
+                        { rev: 1, timestamp: now, txCount: reportTxs.length, totalExpense: expTotal, totalIncome: incTotal }
+                    ],
+                    log: [`Initial calculation generated at ${now} (${reportTxs.length} transactions)`]
+                };
+            } else {
+                const entry = snapshots[cacheKey];
+                entry.refreshedAt = now;
+                entry.revisionsCount = (entry.revisionsCount || 1) + 1;
+                entry.revisions = entry.revisions || [];
+                entry.revisions.unshift({
+                    rev: entry.revisionsCount,
+                    timestamp: now,
+                    txCount: reportTxs.length,
+                    totalExpense: expTotal,
+                    totalIncome: incTotal
+                });
+                if (entry.revisions.length > 10) entry.revisions.pop();
+                entry.log = entry.log || [];
+                entry.log.unshift(`Refreshed from continuous ledger at ${now} (Rev ${entry.revisionsCount}, ${reportTxs.length} txs)`);
+                if (entry.log.length > 10) entry.log.pop();
+            }
             return true;
         });
         this.renderReportsPage();
@@ -8284,11 +7984,8 @@ class App {
             historicalBudgetNote = `Unclosed historical period: No archived budget record exists for month ${this.reportMonthKey}. Current spending is ledger-calculated.`;
         }
 
-        // 6. Snapshot Timestamps & Persistent Cache
-        if (!storage.state.reportSnapshots) {
-            storage.state.reportSnapshots = {};
-        }
-        this.reportSnapshotsCache = storage.state.reportSnapshots;
+        // A report can render a calculation without changing the persisted ledger.
+        this.reportSnapshotsCache = { ...this.reportSnapshotsCache, ...storage.state.reportSnapshots };
 
         const cacheKey = `${this.reportRegion}_${this.reportMonthKey}`;
         if (!this.reportSnapshotsCache[cacheKey]) {
@@ -8302,8 +7999,6 @@ class App {
                 ],
                 log: [`Initial calculation generated at ${now} (${reportTxs.length} transactions)`]
             };
-            storage.state.reportSnapshots = this.reportSnapshotsCache;
-            // Kept in-memory and synchronized during mutation cycles without triggering saveData during view render
         }
         const snapshotMeta = this.reportSnapshotsCache[cacheKey];
 
@@ -8903,302 +8598,254 @@ class App {
     }
 
     // =========================================================================
-    // PHASE 4: GUIDED MONTHLY CLOSING WORKFLOW (5-STEP SEQUENCE)
+    // Monthly closing and missed-month review
     // =========================================================================
 
     openClosingWizard() {
-        const curMonth = (storage.state && storage.state.currentMonthKey) || new Date().toISOString().slice(0, 7);
-        if (walletManager.isMonthClosed(curMonth)) {
-            alert(`Month ${curMonth} is already closed and sealed. Duplicate closing operations are prevented.`);
+        if (storage.getBudgetRecoveryStatus() === 'BUDGET_RECOVERY_REQUIRED') {
+            this.openBudgetRecoveryModal();
             return;
         }
-
-        const [y, m] = curMonth.split('-').map(Number);
-        const nextDate = new Date(Date.UTC(y, m, 1));
-        const nextMonthKey = nextDate.toISOString().slice(0, 7);
-
-        this.closingWizardState = {
-            step: 1,
-            monthKey: curMonth,
-            nextMonthKey: nextMonthKey,
-            budgetOption: 'copy',
-            adjustmentPercent: 0,
-            customJpBudget: storage.state.jpTotalBudget || 0,
-            customCatBudgets: {}
-        };
-
-        const modal = document.getElementById('closing-wizard-modal');
-        if (modal) {
-            this._captureModalOpener('closing-wizard-modal');
-            modal.classList.add('active');
-            this._syncBodyScrollLock();
-            this.setClosingStep(1);
+        const preview = storage.getMonthlyClosingPreview();
+        if (!preview.success) {
+            this.showToast(preview.error, 'error');
+            return;
         }
+        this.closingWizardState = { monthKey: preview.monthKey, nextBudgets: {}, preview };
+        this.renderClosingReview();
+        this.openMonthReview('closing-wizard-modal', 'closing-title');
     }
-
-    // =========================================================================
-    // Budget Recovery & Reconciliation Handlers
-    // =========================================================================
 
     updateBudgetRecoveryBanner() {
         const banner = document.getElementById('budget-recovery-banner');
         if (!banner) return;
-        const status = (typeof storage !== 'undefined') ? storage.getBudgetRecoveryStatus() : 'RESOLVED';
-        if (status === 'BUDGET_RECOVERY_REQUIRED') {
-            banner.style.display = 'flex';
-            const desc = document.getElementById('recovery-banner-desc');
-            const unfinalized = storage.unfinalizedMonths || [];
-            if (desc && unfinalized.length > 0) {
-                desc.textContent = `Unfinalized accounting months detected (${unfinalized.join(', ')}). New transactions are paused until budget history is reconciled.`;
-            }
-        } else {
-            banner.style.display = 'none';
+        const pending = storage.getBudgetRecoveryStatus() === 'BUDGET_RECOVERY_REQUIRED';
+        banner.style.display = pending ? 'flex' : 'none';
+        if (pending) document.getElementById('recovery-banner-desc').textContent =
+            'Review the months that ended before adding new transactions.';
+    }
+
+    openMonthReview(id, titleId) {
+        const modal = document.getElementById(id);
+        if (!modal.classList.contains('active')) {
+            this._captureModalOpener(id);
+            modal.classList.add('active');
+            this._syncBodyScrollLock();
+            document.getElementById(titleId).focus({ preventScroll: true });
         }
+        this.refreshIcons(modal);
+    }
+
+    trapMonthReviewFocus(event) {
+        if (event.key !== 'Tab' || document.getElementById('conflict-resolution-modal')?.classList.contains('active')) return;
+        const modal = document.querySelector('.closing-modal-backdrop.active');
+        if (!modal) return;
+        const controls = [...modal.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), summary')]
+            .filter(element => element.getClientRects().length > 0);
+        const target = document.activeElement;
+        const next = event.shiftKey ? controls.at(-1) : controls[0];
+        if (next && (!controls.includes(target) || target === (event.shiftKey ? controls[0] : controls.at(-1)))) {
+            event.preventDefault();
+            next.focus();
+        }
+    }
+
+    monthReviewLabel(monthKey, includeYear = false) {
+        return new Date(`${monthKey}-01T00:00:00Z`).toLocaleDateString('en', {
+            month: 'long', ...(includeYear ? { year: 'numeric' } : {}), timeZone: 'UTC'
+        });
+    }
+
+    monthReviewValues(entries, currency) {
+        return `<dl class="month-review-totals">${entries.map(([label, value]) =>
+            `<div><dt>${label}</dt><dd class="privacy-blur">${value == null ? 'Unavailable' : this.formatMoney(value, currency)}</dd></div>`
+        ).join('')}</dl>`;
+    }
+
+    monthReviewCountry(code) {
+        const { name, currencyCode } = CountryConfig.get(code);
+        return `${this.getCountryFlagSvg(code, 18, 13.5)} ${name} <span class="text-muted">(${currencyCode})</span>`;
+    }
+
+    monthReviewRollover(budget, change) {
+        if (budget.canChooseRollover) {
+            const { countryCode, carryDecision } = budget;
+            return `<label class="month-review-field">
+                <span>Unused budget for ${CountryConfig.get(countryCode).name}</span>
+                <select data-rollover-country="${countryCode}" onchange="${change}">
+                    <option value="true" ${carryDecision === 'carry' ? 'selected' : ''}>Carry forward unused budget</option>
+                    <option value="false" ${carryDecision === 'reset' ? 'selected' : ''}>Start with regular monthly budget</option>
+                </select>
+            </label>`;
+        }
+        return `<p class="text-xs text-muted">${budget.rolloverEnabled === false
+            ? 'Rollover is off. Unused budget stays in the previous month.'
+            : budget.unused === 0 ? 'There is no unused budget to carry forward.' : 'Rollover is unavailable.'}</p>`;
+    }
+
+    getRecoveryReviewPreview() {
+        const { option, customAdjustments, carryForward } = this.budgetRecoveryState;
+        return storage.getBudgetRecoveryPreview(option, customAdjustments, carryForward);
     }
 
     openBudgetRecoveryModal() {
-        const modal = document.getElementById('budget-recovery-modal');
-        if (!modal) return;
-        this._captureModalOpener('budget-recovery-modal');
-        this.budgetRecoveryState.preview = storage.getBudgetRecoveryPreview(
-            this.budgetRecoveryState.option,
-            this.budgetRecoveryState.customAdjustments
-        );
+        if (this.budgetRecoveryState.busy || !storage.detectUnfinalizedMonths().length) return;
+        this.budgetRecoveryState.preview = this.getRecoveryReviewPreview();
         this.renderBudgetRecoveryModal();
-        modal.classList.add('active');
-        this._syncBodyScrollLock();
-        if (window.lucide && typeof window.lucide.createIcons === 'function') {
-            lucide.createIcons();
-        }
+        this.openMonthReview('budget-recovery-modal', 'budget-recovery-title');
     }
 
     closeBudgetRecoveryModal() {
-        const modal = document.getElementById('budget-recovery-modal');
-        if (modal) {
-            modal.classList.remove('active');
-        }
-        this._syncBodyScrollLock();
-        this._restoreModalFocus('budget-recovery-modal');
+        if (this.budgetRecoveryState.busy) return;
+        this.closeModal('budget-recovery-modal');
         this.updateBudgetRecoveryBanner();
     }
 
-    setBudgetRecoveryOption(option) {
-        if (!['review', 'continue', 'fresh'].includes(option)) return;
-        this.budgetRecoveryState.option = option;
-        this.budgetRecoveryState.preview = storage.getBudgetRecoveryPreview(
-            option,
-            this.budgetRecoveryState.customAdjustments
-        );
+    setRecoveryDecision(code, value) {
+        const state = this.budgetRecoveryState;
+        if (state.busy) return;
+        state.carryForward[code] = value === 'true';
+        state.preview = this.getRecoveryReviewPreview();
         this.renderBudgetRecoveryModal();
+        document.querySelector(`#budget-recovery-content [data-rollover-country="${code}"]`)?.focus({ preventScroll: true });
     }
 
-    onRecoveryAdjustmentChange(monthKey, countryCode, field, value) {
-        const adjustments = this.budgetRecoveryState.customAdjustments;
-        const input = { ...adjustments[monthKey]?.[countryCode] };
-        if (value === '') delete input[field];
-        else input[field] = field === 'rolloverEnabled' ? value === 'true' : value;
-        const validation = storage.validateRecoveryAdjustments({ [monthKey]: { [countryCode]: input } }, storage.detectUnfinalizedMonths());
-        if (!validation.valid) {
-            this.showToast(validation.error, 'error');
-            this.renderBudgetRecoveryModal();
-            return;
-        }
-        adjustments[monthKey] ||= {};
-        adjustments[monthKey][countryCode] = input;
-        this.budgetRecoveryState.preview = storage.getBudgetRecoveryPreview('review', adjustments);
+    setBudgetRecoveryOption(option) {
+        if (this.budgetRecoveryState.busy) return;
+        this.budgetRecoveryState.option = option;
+        this.budgetRecoveryState.preview = this.getRecoveryReviewPreview();
         this.renderBudgetRecoveryModal();
+        document.querySelector(`#budget-recovery-content [value="${option}"]`)?.focus({ preventScroll: true });
+    }
+
+    onRecoveryAdjustmentChange(field) {
+        const state = this.budgetRecoveryState;
+        if (state.busy) return;
+        const { month, country, setting } = field.dataset;
+        const countries = state.customAdjustments[month] ||= {};
+        const input = countries[country] ||= {};
+        if (field.value === '') delete input[setting];
+        else input[setting] = setting === 'rolloverEnabled' ? field.value === 'true' : field.value;
+        state.preview = this.getRecoveryReviewPreview();
+        this.updateRecoveryAmounts(state.preview);
+    }
+
+    updateRecoveryAmounts(preview) {
+        const content = document.getElementById('budget-recovery-content');
+        const confirm = document.getElementById('btn-confirm-recovery');
+        confirm.disabled = this.budgetRecoveryState.busy || !preview.canCommit || !preview.unfinalizedMonths.length;
+        const status = content.querySelector('.month-review-status');
+        if (status) status.textContent = preview.error || (preview.canCommit ?
+            (preview.missingConfiguration.length ? 'Unavailable historical amounts will stay unavailable.' : '') :
+            'Complete the missing budget settings or choose how to start the new month.');
+        const next = content.querySelector('#recovery-next-budgets');
+        if (next) next.innerHTML = Object.values(preview.activeMonthSummary.countries).filter(budget => budget.enabled)
+            .map(budget => `<section class="month-review-country"><h4>${this.monthReviewCountry(budget.countryCode)}</h4>
+            ${this.monthReviewValues([
+                ['Regular budget', budget.baseBudget], ['Incoming rollover', budget.carryover], ['Available budget', budget.totalAvailable]
+            ], budget.currency)}</section>`).join('');
+
+        for (const { monthKey, countries } of preview.monthsPreview) {
+            for (const budget of Object.values(countries)) {
+                const target = content.querySelector(`[data-history-values="${monthKey}-${budget.countryCode}"]`);
+                if (target) target.innerHTML = this.monthReviewValues([
+                    ['Regular budget', budget.baseBudget], ['Incoming rollover', budget.carryoverPrior],
+                    ['Available budget', budget.totalAvailable], ['Spending', budget.spent],
+                    ['Unused budget', budget.unused], ['Carry forward', budget.rolloverAdded]
+                ], budget.currency);
+            }
+        }
     }
 
     renderBudgetRecoveryModal() {
-        const contentEl = document.getElementById('budget-recovery-content');
-        if (!contentEl) return;
+        const state = this.budgetRecoveryState;
+        const { preview } = state;
+        const { unfinalizedMonths, activeMonthSummary } = preview;
+        const newMonth = this.monthReviewLabel(activeMonthSummary.monthKey);
+        const missed = unfinalizedMonths[0];
+        const simple = unfinalizedMonths.length === 1 && !preview.missingConfiguration.length &&
+            storage.getMonthRange(missed, activeMonthSummary.monthKey).length === 1;
+        document.getElementById('budget-recovery-title').textContent = simple ? `Hello, ${newMonth}.` : 'Review missed months';
+        document.getElementById('budget-recovery-subtitle').textContent = simple
+            ? `${this.monthReviewLabel(missed, true)} has ended. ${preview.requiresBudgetDecision
+                ? 'Review your remaining budget before starting the new month.' : 'Confirm to start the new month.'}`
+            : 'Review the months below before starting the new month. Confirming closes those months.';
+        document.querySelector('#btn-confirm-recovery span').textContent = `Confirm & start ${newMonth}`;
 
-        const preview = this.budgetRecoveryState.preview || storage.getBudgetRecoveryPreview(
-            this.budgetRecoveryState.option,
-            this.budgetRecoveryState.customAdjustments
-        );
-        this.budgetRecoveryState.preview = preview;
-        const confirm = document.getElementById('btn-confirm-recovery');
-        if (confirm) confirm.disabled = !preview.canCommit || !preview.unfinalizedMonths.length;
-        const amount = (value, currency) => value === null ? 'Unavailable' : this.formatMoney(value, currency, { ignorePrivacy: true });
-
-        const unfinalized = preview.unfinalizedMonths || [];
-        const option = this.budgetRecoveryState.option;
-
-        const periodLabel = (unfinalized.length > 0)
-            ? `${unfinalized[0]} – ${unfinalized[unfinalized.length - 1]} (${unfinalized.length} month${unfinalized.length > 1 ? 's' : ''})`
-            : 'No unfinalized months';
-
-        let html = '';
-
-        // Period chip
-        html += `
-            <div class="recovery-period-chip">
-                <div class="recovery-period-info">
-                    <i data-lucide="calendar" style="width: 16px; height: 16px; color: #94a3b8;"></i>
-                    <span>Unfinalized Accounting Period: <strong>${this.escapeHtml(periodLabel)}</strong></span>
-                </div>
-                <div style="display:flex;gap:6px;align-items:center;">
-                    ${this.getCountryFlagSvg('JP')}
-                    ${this.getCountryFlagSvg('IN')}
-                    ${this.getCountryFlagSvg('DE')}
-                </div>
-            </div>
-        `;
-
-        // Accounts without an enabled budget only need to confirm the period closure.
-        if (preview.requiresBudgetDecision) html += `
-            <div class="recovery-options-group">
-                <div class="recovery-option-card ${option === 'review' ? 'active' : ''}" onclick="app.setBudgetRecoveryOption('review')">
-                    <div class="recovery-opt-title">
-                        <i data-lucide="sliders" style="width: 14px; height: 14px;"></i>
-                        <span>Review Missed Months</span>
-                    </div>
-                    <div class="recovery-opt-desc">
-                        (Recommended) Inspect and adjust recurring base budgets and rollover flags per month.
-                    </div>
-                </div>
-
-                <div class="recovery-option-card ${option === 'continue' ? 'active' : ''}" onclick="app.setBudgetRecoveryOption('continue')">
-                    <div class="recovery-opt-title">
-                        <i data-lucide="fast-forward" style="width: 14px; height: 14px;"></i>
-                        <span>Continue Previous</span>
-                    </div>
-                    <div class="recovery-opt-desc">
-                        Use previous settings where historical budget settings are unavailable.
-                    </div>
-                </div>
-
-                <div class="recovery-option-card ${option === 'fresh' ? 'active' : ''}" onclick="app.setBudgetRecoveryOption('fresh')">
-                    <div class="recovery-opt-title">
-                        <i data-lucide="sparkles" style="width: 14px; height: 14px;"></i>
-                        <span>Start Fresh</span>
-                    </div>
-                    <div class="recovery-opt-desc">
-                        Keep known historical budgets and start the active month without rollover.
-                    </div>
-                </div>
-            </div>
-        `;
-
-        if (preview.missingConfiguration.length) {
-            html += `<p class="text-xs text-muted">${option === 'fresh'
-                ? 'Unavailable historical values will remain unknown.'
-                : 'Confirm missing budget and rollover settings, or choose an option above.'}</p>`;
+        const content = document.getElementById('budget-recovery-content');
+        const openMonths = new Set([...content.querySelectorAll('details[open][data-review-month]')]
+            .map(section => section.dataset.reviewMonth));
+        const balanceNote = '<p class="month-review-note text-sm text-muted">This adjusts your spending allowance. Your actual account balances are unchanged.</p>';
+        if (simple) {
+            const countries = Object.values(preview.monthsPreview[0].countries).filter(budget => budget.enabled);
+            content.innerHTML = countries.map(budget => {
+                const next = activeMonthSummary.countries[budget.countryCode];
+                return `<section class="month-review-country">
+                    <h4>${this.monthReviewCountry(budget.countryCode)}</h4>
+                    ${this.monthReviewValues([
+                        ['Previous available budget', budget.totalAvailable], ['Previous spending', budget.spent], ['Unused budget', budget.unused]
+                    ], budget.currency)}
+                    ${this.monthReviewRollover(budget, 'app.setRecoveryDecision(this.dataset.rolloverCountry, this.value)')}
+                    ${this.monthReviewValues([
+                        ['Regular budget', next.baseBudget], ['Incoming rollover', next.carryover], ['Available budget', next.totalAvailable]
+                    ], budget.currency)}
+                </section>`;
+            }).join('') + (countries.length ? balanceNote : '<p class="text-sm text-muted">Your transactions and account balances stay unchanged.</p>');
+        } else {
+            content.innerHTML = this.renderAdvancedMonthReview(preview, newMonth, openMonths) + (preview.requiresBudgetDecision ? balanceNote : '');
         }
-
-        // Month-by-month details
-        html += `<div class="recovery-months-list">`;
-        preview.monthsPreview.forEach(m => {
-            html += `
-                <div class="recovery-month-block">
-                    <div class="recovery-month-header">
-                        <span class="recovery-month-label">${this.escapeHtml(m.monthKey)}</span>
-                        <span style="font-size:0.72rem;color:#94a3b8;">Accounting Closure Preview</span>
-                    </div>
-            `;
-
-            ['JP', 'IN', 'DE'].forEach(code => {
-                const c = m.countries[code];
-                if (!c || !c.isConfigured) return;
-                const sym = c.currency;
-                const input = this.budgetRecoveryState.customAdjustments[m.monthKey]?.[code];
-
-                html += `
-                    <div class="recovery-country-row">
-                        <div class="recovery-country-label">
-                            ${this.getCountryFlagSvg(code, 16, 12)}
-                            <span>${code} (${sym})</span>
-                        </div>
-                        <div>
-                            <div style="font-size:0.7rem;color:#94a3b8;margin-bottom:2px;display:flex;align-items:center;gap:6px;">
-                                <span>Base Budget</span>
-                                ${this.getProvenanceBadge(c.provenance)}
-                            </div>
-                            ${option === 'review' ? `
-                                <input type="number" class="recovery-input-budget" value="${this.escapeHtml(input?.baseBudget ?? c.baseBudget ?? '')}"
-                                    onchange="app.onRecoveryAdjustmentChange('${m.monthKey}', '${code}', 'baseBudget', this.value)">
-                                <select aria-label="Rollover setting for ${code} in ${m.monthKey}"
-                                    onchange="app.onRecoveryAdjustmentChange('${m.monthKey}', '${code}', 'rolloverEnabled', this.value)">
-                                    <option value="" ${c.rolloverEnabled === null && input?.rolloverEnabled === undefined ? 'selected' : ''}>Choose rollover</option>
-                                    <option value="true" ${(input?.rolloverEnabled ?? c.rolloverEnabled) === true ? 'selected' : ''}>Rollover on</option>
-                                    <option value="false" ${(input?.rolloverEnabled ?? c.rolloverEnabled) === false ? 'selected' : ''}>Rollover off</option>
-                                </select>
-                            ` : `
-                                <span style="font-weight:500;color:#f8fafc;">${amount(c.baseBudget, sym)}</span>
-                            `}
-                        </div>
-                        <div>
-                            <div style="font-size:0.7rem;color:#94a3b8;margin-bottom:2px;">Expenses Spent</div>
-                            <span style="font-weight:500;color:#f43f5e;">${amount(c.spent, sym)}</span>
-                        </div>
-                        <div>
-                            <div style="font-size:0.7rem;color:#94a3b8;margin-bottom:2px;">Prior Inflow</div>
-                            <span style="font-weight:500;color:#94a3b8;">${amount(c.carryoverPrior, sym)}</span>
-                        </div>
-                        <div>
-                            <div style="font-size:0.7rem;color:#94a3b8;margin-bottom:2px;">Rollover Out</div>
-                            <span style="font-weight:600;color:#34d399;">${amount(c.rolloverAdded, sym)}</span>
-                        </div>
-                    </div>
-                `;
-            });
-
-            html += `</div>`;
-        });
-        html += `</div>`;
-
-        // Active Month Result
-        const activeSummary = preview.activeMonthSummary;
-        html += `
-            <div class="recovery-active-preview">
-                <div class="recovery-active-header">
-                    <div style="display:flex;align-items:center;gap:6px;">
-                        <i data-lucide="check-circle-2" style="width:16px;height:16px;"></i>
-                        <span>Result for Active Month (${this.escapeHtml(activeSummary.monthKey)})</span>
-                    </div>
-                    <span style="font-size:0.72rem;color:#93c5fd;">Calculated available budget</span>
-                </div>
-                <div class="recovery-active-grid">
-        `;
-
-        ['JP', 'IN', 'DE'].forEach(code => {
-            const c = activeSummary.countries[code];
-            if (!c || !c.isConfigured) return;
-            const sym = (code === 'JP') ? '¥' : (code === 'IN') ? '₹' : '€';
-            html += `
-                <div class="recovery-active-col">
-                    <div class="recovery-active-label">${code} Available:</div>
-                    <div class="recovery-active-val">${amount(c.totalAvailable, sym)}</div>
-                    <div style="font-size:0.68rem;color:#94a3b8;">Base ${amount(c.baseBudget, sym)} + Rollover ${amount(c.carryover, sym)}</div>
-                </div>
-            `;
-        });
-
-        html += `
-                </div>
-            </div>
-        `;
-
-        if (!preview.requiresBudgetDecision) {
-            html += '<p class="text-xs text-muted">Confirm to close the missed months and keep the existing ledger and wallet balances.</p>';
-        }
-        contentEl.innerHTML = html;
-        if (window.lucide && typeof window.lucide.createIcons === 'function') {
-            lucide.createIcons();
-        }
+        this.updateRecoveryAmounts(preview);
     }
 
-    getProvenanceBadge(prov) {
-        const badges = {
-            user_confirmed_adjustment: ['User Confirmed', '59,130,246', '#93c5fd'],
-            explicit_continuation: ['Previous Settings', '168,85,247', '#d8b4fe'],
-            tracked_setting: ['Recorded Setting', '16,185,129', '#6ee7b7'],
-            unknown: ['Unavailable', '148,163,184', '#cbd5e1']
+    renderAdvancedMonthReview(preview, newMonth, openMonths) {
+        const { option, customAdjustments } = this.budgetRecoveryState;
+        const choices = [
+            ['review', 'Review missed months', 'Confirm any missing settings.'],
+            ['continue', 'Use previous settings', 'Reuse the last known budget settings where needed.'],
+            ['fresh', 'Start fresh', 'Start the new month with regular budgets and no incoming rollover.']
+        ];
+        const descriptions = {
+            tracked_setting: 'Recorded settings', user_confirmed_adjustment: 'Your confirmed settings',
+            explicit_continuation: 'Previous settings reused', unknown: 'Historical settings unavailable', budget_disabled: 'Budgeting off'
         };
-        if (!badges[prov]) return '';
-        const [label, rgb, color] = badges[prov];
-        return `<span class="recovery-prov-badge" style="font-size:0.65rem;padding:2px 6px;border-radius:4px;background:rgba(${rgb},0.15);color:${color};border:1px solid rgba(${rgb},0.3);font-weight:500;">${label}</span>`;
+        return `${preview.requiresBudgetDecision ? `<fieldset class="month-review-options">
+            <legend>How would you like to start ${newMonth}?</legend>
+            ${choices.map(([value, label, description]) => `<label>
+                <input type="radio" name="recovery-option" value="${value}" ${option === value ? 'checked' : ''}
+                    onchange="app.setBudgetRecoveryOption(this.value)">
+                <span><strong>${label}</strong><small>${description}</small></span>
+            </label>`).join('')}
+        </fieldset>` : '<p class="text-sm text-muted">Your transactions and account balances stay unchanged.</p>'}
+        <p class="month-review-status text-sm text-muted" role="status"></p>
+        ${preview.monthsPreview.map(({ monthKey, countries }) => `<details class="month-review-country" data-review-month="${monthKey}" ${openMonths.has(monthKey) ? 'open' : ''}>
+            <summary>${this.monthReviewLabel(monthKey, true)}${preview.missingConfiguration.some(entry => entry.monthKey === monthKey) ? ' · Settings missing' : ''}</summary>
+            ${Object.values(countries).map(budget => {
+                const { countryCode: code, currency, provenance } = budget;
+                const input = customAdjustments[monthKey]?.[code];
+                const config = CountryConfig.get(code);
+                const attributes = `data-month="${monthKey}" data-country="${code}" oninput="app.onRecoveryAdjustmentChange(this)"`;
+                return `<section class="month-history-country">
+                    <h4>${this.monthReviewCountry(code)}</h4>
+                    <p class="text-xs text-muted">${descriptions[provenance]}${budget.enabled === false ? ` · Spending ${this.formatMoney(budget.spent, currency)}` : ''}</p>
+                    ${option === 'review' && budget.enabled !== false && preview.activeMonthSummary.countries[code].enabled ? `
+                        <div class="month-review-fields">
+                            <label class="month-review-field"><span>Regular budget for ${config.name}</span>
+                                <input type="number" min="0" step="${10 ** -config.fractionDigits}" data-setting="baseBudget"
+                                    ${attributes} value="${this.escapeHtml(input?.baseBudget ?? budget.baseBudget ?? '')}">
+                            </label>
+                            <label class="month-review-field"><span>Rollover for ${config.name}</span>
+                                <select ${attributes} data-setting="rolloverEnabled">
+                                    <option value="">Choose rollover</option>
+                                    <option value="true" ${(input?.rolloverEnabled ?? budget.rolloverEnabled) === true ? 'selected' : ''}>On</option>
+                                    <option value="false" ${(input?.rolloverEnabled ?? budget.rolloverEnabled) === false ? 'selected' : ''}>Off</option>
+                                </select>
+                            </label>
+                        </div>` : ''}
+                    ${budget.enabled !== false ? `<div data-history-values="${monthKey}-${code}"></div>` : ''}
+                </section>`;
+            }).join('')}
+        </details>`).join('')}
+        ${preview.requiresBudgetDecision ? `<h4>${newMonth} budget</h4><div id="recovery-next-budgets"></div>` : ''}`;
     }
 
     showToast(message, type = 'info') {
@@ -9237,309 +8884,144 @@ class App {
     }
 
     async confirmBudgetRecovery() {
-        const preview = this.budgetRecoveryState.preview || storage.getBudgetRecoveryPreview(
-            this.budgetRecoveryState.option,
-            this.budgetRecoveryState.customAdjustments
-        );
-
+        const state = this.budgetRecoveryState;
+        if (state.busy || !state.preview?.canCommit) return;
+        state.busy = true;
+        document.getElementById('btn-confirm-recovery').disabled = true;
         let result;
         try {
-            result = await storage.commitBudgetRecovery(
-                this.budgetRecoveryState.option,
-                this.budgetRecoveryState.customAdjustments,
-                preview?.stateToken
-            );
+            result = await storage.commitBudgetRecovery(state.option, state.customAdjustments, state.preview.stateToken, state.carryForward);
         } catch (error) {
             result = { success: false, error: error.message };
         }
-
-        if (result && result.success) {
+        if (this.budgetRecoveryState !== state) return;
+        state.busy = false;
+        if (result?.success) {
+            const started = this.monthReviewLabel(state.preview.activeMonthSummary.monthKey);
             this.closeBudgetRecoveryModal();
-            this.updateBudgetRecoveryBanner();
-            this.renderAll();
-            this.showToast(`Budget history successfully reconciled for ${result.reconciledMonths.join(', ')}.`);
-        } else {
-            if (result?.conflict) {
-                this.showToast(`Financial state changed in another session. Recovery preview refreshed.`, 'warning');
-            } else {
-                this.showToast(`Reconciliation could not be applied: ${result?.error || 'Unknown error'}`, 'error');
-            }
-            this.budgetRecoveryState.preview = storage.getBudgetRecoveryPreview(
-                this.budgetRecoveryState.option,
-                this.budgetRecoveryState.customAdjustments
-            );
-            this.renderBudgetRecoveryModal();
+            this.budgetRecoveryState = { option: 'review', customAdjustments: {}, carryForward: {}, preview: null };
+            this.renderAfterMonthReview(state.preview.activeMonthSummary.monthKey);
+            this.showToast(`${started} is ready.`, 'success');
+            return;
+        }
+        state.preview = this.getRecoveryReviewPreview();
+        this.renderBudgetRecoveryModal();
+        document.getElementById('budget-recovery-title').focus({ preventScroll: true });
+        this.showToast(result?.conflict ? 'Your records changed. Review the updated amounts before confirming.'
+            : result?.error || 'Could not start the new month. Try again.', 'warning');
+    }
+
+    renderAfterMonthReview(monthKey) {
+        this.renderAll();
+        if (this.currentView === 'reports-view') {
+            this.reportMonthKey = monthKey;
+            this.renderReportsPage();
+        } else if (this.currentView === 'budgets-view') {
+            this.budgetsMonthKey = monthKey;
+            this.renderBudgetsPage();
         }
     }
 
     closeClosingWizard() {
-        const modal = document.getElementById('closing-wizard-modal');
-        if (modal) {
-            modal.classList.remove('active');
-        }
-        this._syncBodyScrollLock();
-        this._restoreModalFocus('closing-wizard-modal');
+        if (this.closingWizardState?.busy) return;
+        this.closeModal('closing-wizard-modal');
+        this.closingWizardState = null;
     }
 
-    setClosingStep(step) {
-        if (step < 1 || step > 5) return;
-        this.closingWizardState.step = step;
+    renderClosingReview() {
+        const { preview, monthKey } = this.closingWizardState;
+        const month = this.monthReviewLabel(monthKey, true);
+        const next = this.monthReviewLabel(preview.nextMonthKey);
+        document.getElementById('closing-title').textContent = `Close ${month}`;
+        document.querySelector('#closing-btn-confirm span').textContent = `Confirm & close ${this.monthReviewLabel(monthKey)}`;
+        const txs = walletManager.getTransactions({ monthKey });
+        document.getElementById('closing-step-content').innerHTML = Object.values(preview.countries).map(budget => {
+            const { countryCode: code, currency } = budget;
+            const { ordinaryIncome, ordinaryExpense, netCashFlow } = walletManager.getRegionalCashFlow(code, txs);
+            const { name, fractionDigits } = CountryConfig.get(code);
+            return `<section class="month-review-country">
+                <h4>${this.monthReviewCountry(code)}</h4>
+                ${this.monthReviewValues([
+                    ['Income', ordinaryIncome], ['Expenses', ordinaryExpense], ['Net cash flow', netCashFlow]
+                ], currency)}
+                ${budget.enabled ? `
+                    ${this.monthReviewValues([
+                        ['Available budget', budget.totalAvailable], ['Unused budget', budget.unused]
+                    ], currency)}
+                    ${this.monthReviewRollover(budget, 'app.changeClosingBudget(this, true)')}
+                    <label class="month-review-field"><span>${next} regular budget for ${name}</span>
+                        <input type="number" min="0" step="${10 ** -fractionDigits}" data-rollover-country="${code}"
+                            oninput="app.changeClosingBudget(this)" value="${this.escapeHtml(this.closingWizardState.nextBudgets[code]?.baseBudget ?? budget.nextBaseBudget)}">
+                    </label>
+                    <div data-closing-amounts="${code}"></div>` : ''}
+            </section>`;
+        }).join('') + `<p class="text-sm text-muted month-review-note">This adjusts your spending allowance. Your actual account balances are unchanged.</p>
+            <p class="month-review-status text-sm text-muted" role="status"></p>`;
+        this.updateClosingAmounts(preview);
+    }
 
-        // Update pills
-        for (let i = 1; i <= 5; i++) {
-            const pill = document.getElementById(`closing-pill-${i}`);
-            if (pill) {
-                pill.className = 'closing-step-pill';
-                if (i === step) {
-                    pill.classList.add('active');
-                } else if (i < step) {
-                    pill.classList.add('completed');
-                }
-            }
-        }
-
-        // Update navigation buttons
-        const prevBtn = document.getElementById('closing-btn-prev');
-        const nextBtn = document.getElementById('closing-btn-next');
-        const confirmBtn = document.getElementById('closing-btn-confirm');
-
-        if (prevBtn) prevBtn.style.display = (step === 1) ? 'none' : 'inline-flex';
-        if (nextBtn) nextBtn.style.display = (step === 5) ? 'none' : 'inline-flex';
-        if (confirmBtn) confirmBtn.style.display = (step === 5) ? 'inline-flex' : 'none';
-
-        // Render step content
-        const contentEl = document.getElementById('closing-step-content');
-        if (!contentEl) return;
-
-        const curMonth = this.closingWizardState.monthKey;
-        const nextMonth = this.closingWizardState.nextMonthKey;
-        const monthKeyPattern = /^\d{4}-(?:0[1-9]|1[0-2])$/;
-        if (!monthKeyPattern.test(curMonth) || !monthKeyPattern.test(nextMonth)) {
-            contentEl.textContent = 'The closing period is invalid.';
+    changeClosingBudget(field, rollover = false) {
+        const state = this.closingWizardState;
+        if (state.busy) return;
+        const code = field.dataset.rolloverCountry;
+        const decision = state.nextBudgets[code] ||= {};
+        if (rollover) decision.carryForward = field.value === 'true';
+        else decision.baseBudget = field.value;
+        const preview = storage.getMonthlyClosingPreview(state.monthKey, state.nextBudgets);
+        if (preview.success && preview.stateToken !== state.preview.stateToken) {
+            state.preview = preview;
+            this.renderClosingReview();
+            document.getElementById('closing-title').focus({ preventScroll: true });
+            this.showToast('Your records changed. Review the updated amounts before confirming.', 'warning');
             return;
         }
-        const allTxs = storage.state.transactions || [];
-        const monthTxs = allTxs.filter(t => this.isTransactionInMonth(t, curMonth));
-
-        const activeCountries = storage.getActiveCountries();
-        const primary = storage.getPrimaryCountry();
-        const country = CountryConfig.get(activeCountries.includes(primary) ? primary : activeCountries[0]);
-        const { ordinaryIncome: monthIncome, ordinaryExpense: monthExpense, netCashFlow } =
-            walletManager.getRegionalCashFlow(country.code, monthTxs);
-
-        if (step === 1) {
-            // STEP 1: Review Monthly Financial Summary
-            contentEl.innerHTML = `
-                <div style="display: flex; flex-direction: column; gap: 14px;">
-                    <div style="padding: 14px 18px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: var(--radius-md);">
-                        <h4 style="margin: 0 0 4px 0; font-size: 0.95rem; color: #93c5fd;">Step 1: Review Closing Period Summary (${this.escapeHtml(curMonth)})</h4>
-                        <p class="text-xs text-muted" style="margin: 0;">Review financial performance before proceeding with the closing reconciliation.</p>
-                    </div>
-
-                    <div class="closing-stats-grid">
-                        <div style="background: rgba(255, 255, 255, 0.02); padding: 12px; border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.05);">
-                            <span class="text-xs text-muted">Recorded Income (${country.name})</span>
-                            <div class="font-bold text-success privacy-blur" style="font-size: 1.1rem; margin-top: 4px;">${this.formatMoney(monthIncome, country.currency)}</div>
-                        </div>
-                        <div style="background: rgba(255, 255, 255, 0.02); padding: 12px; border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.05);">
-                            <span class="text-xs text-muted">Recorded Expenses (${country.name})</span>
-                            <div class="font-bold text-danger privacy-blur" style="font-size: 1.1rem; margin-top: 4px;">${this.formatMoney(monthExpense, country.currency)}</div>
-                        </div>
-                        <div style="background: rgba(255, 255, 255, 0.02); padding: 12px; border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.05);">
-                            <span class="text-xs text-muted">Net Cash Flow (${country.name})</span>
-                            <div class="font-bold ${netCashFlow >= 0 ? 'text-success' : 'text-danger'} privacy-blur" style="font-size: 1.1rem; margin-top: 4px;">${this.formatMoney(netCashFlow, country.currency)}</div>
-                        </div>
-                    </div>
-
-                    <div style="padding: 12px; background: rgba(0, 0, 0, 0.2); border-radius: var(--radius-sm); font-size: 0.8rem; color: var(--text-secondary);">
-                        Total <strong>${monthTxs.length}</strong> transactions recorded in month <code>${this.escapeHtml(curMonth)}</code> will be sealed into the audit snapshot.
-                    </div>
-                </div>
-            `;
-        } else if (step === 2) {
-            // STEP 2: Confirm Wallet Closing Balances (Continuous Carry-Forward)
-            const wallets = Object.values(storage.reconstructPeriodEndWallets(curMonth));
-            const walletRows = wallets.map(w => `
-                <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: rgba(255, 255, 255, 0.02); border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.05);">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        ${this.getCountryFlagSvg(w.region, 18, 13.5)}
-                        <strong style="font-size: 0.88rem;">${this.escapeHtml(w.id)}</strong>
-                    </div>
-                    <div class="font-bold privacy-blur" style="font-size: 0.95rem;">${this.formatMoney(w.balance, w.currency || (w.region === 'JP' ? '¥' : (w.region === 'DE' ? '€' : '₹')))}</div>
-                </div>
-            `).join('');
-
-            contentEl.innerHTML = `
-                <div style="display: flex; flex-direction: column; gap: 14px;">
-                    <div style="padding: 14px 18px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: var(--radius-md);">
-                        <h4 style="margin: 0 0 4px 0; font-size: 0.95rem; color: #34d399;">Step 2: Wallet Balance Carry-Forward Reconciliation</h4>
-                        <p class="text-xs text-muted" style="margin: 0;"><strong>Mandatory Rule 6.1 Safeguard:</strong> The closing balances of all wallets carry forward continuously into next month as opening balances. Wallets are never reset to zero and no artificial transactions or fake incomes are created.</p>
-                    </div>
-
-                    <div style="display: flex; flex-direction: column; gap: 8px;">
-                        ${walletRows}
-                    </div>
-                </div>
-            `;
-        } else if (step === 3) {
-            // STEP 3: Configure Next Month's Budgets (Section 6.2 rule: limit carried forward, NOT cushion!)
-            if (!storage.getActiveCountries().includes('JP') || !storage.isBudgetEnabled('JP')) {
-                contentEl.textContent = 'Enabled budgets will keep their regular amounts and apply their configured rollover settings.';
-                return;
-            }
-            const opt = this.closingWizardState.budgetOption;
-            const currentJpLimit = storage.state.jpTotalBudget || 0;
-
-            contentEl.innerHTML = `
-                <div style="display: flex; flex-direction: column; gap: 14px;">
-                    <div style="padding: 14px 18px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: var(--radius-md);">
-                        <h4 style="margin: 0 0 4px 0; font-size: 0.95rem; color: #fbbf24;">Step 3: Configure Budgets for Next Month (${this.escapeHtml(nextMonth)})</h4>
-                        <p class="text-xs text-muted" style="margin: 0;">The regular budget stays separate from any unused allowance carried forward under the rollover setting.</p>
-                    </div>
-
-                    <div style="display: flex; flex-direction: column; gap: 10px;">
-                        <div class="closing-option-box ${opt === 'copy' ? 'selected' : ''}" onclick="app.onClosingBudgetOptionChange('copy')">
-                            <input type="radio" name="closing_budget_opt" ${opt === 'copy' ? 'checked' : ''} style="margin-top: 3px; accent-color: var(--accent);">
-                            <div style="flex: 1;">
-                                <strong style="font-size: 0.9rem;">1. Copy Previous Month's Limits (Recommended)</strong>
-                                <p class="text-xs text-muted" style="margin: 4px 0 0 0;">Preserves the identical Japan budget limit (${this.formatMoney(currentJpLimit, '¥')}) and all active category limits without alteration.</p>
-                            </div>
-                        </div>
-
-                        <div class="closing-option-box ${opt === 'manual' ? 'selected' : ''}" onclick="app.onClosingBudgetOptionChange('manual')">
-                            <input type="radio" name="closing_budget_opt" ${opt === 'manual' ? 'checked' : ''} style="margin-top: 3px; accent-color: var(--accent);">
-                            <div style="flex: 1;">
-                                <strong style="font-size: 0.9rem;">2. Configure Next Month's Budgets Manually</strong>
-                                <p class="text-xs text-muted" style="margin: 4px 0 6px 0;">Specify custom overall Japan budget limit.</p>
-                                ${opt === 'manual' ? `
-                                    <div style="display: flex; align-items: center; gap: 10px; margin-top: 6px;">
-                                        <label class="text-xs text-muted">Overall Japan Limit (¥):</label>
-                                        <input type="number" id="closing-manual-jp-input" value="${this.escapeHtml(this.closingWizardState.customJpBudget)}" step="1000" min="0" style="width: 140px; padding: 6px 8px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: var(--text-primary); font-size: 0.85rem;" onchange="app.closingWizardState.customJpBudget = this.value">
-                                    </div>
-                                ` : ''}
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            `;
-        } else if (step === 4) {
-            // STEP 4: Review Next Month's Opening State
-            const nextBudgets = this._getClosingBudgetInputs();
-            const opening = storage.getMonthlyClosingPreview(curMonth, nextBudgets);
-            if (!opening.success) {
-                contentEl.textContent = opening.error;
-                return;
-            }
-            this.closingWizardState.previewRevision = storage.state.revision;
-            const budgets = Object.values(opening.countries).filter(budget => budget.enabled);
-            contentEl.innerHTML = `
-                <div style="display: flex; flex-direction: column; gap: 14px;">
-                    <div style="padding: 14px 18px; background: rgba(62, 99, 221, 0.08); border: 1px solid rgba(62, 99, 221, 0.2); border-radius: var(--radius-md);">
-                        <h4 style="margin: 0 0 4px 0; font-size: 0.95rem; color: #a5b4fc;">Step 4: Preview Opening State for ${this.escapeHtml(nextMonth)}</h4>
-                        <p class="text-xs text-muted" style="margin: 0;">Verify next month's opening state prior to final confirmation.</p>
-                    </div>
-
-                    <div class="closing-stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
-                        <div style="background: rgba(255, 255, 255, 0.02); padding: 14px; border-radius: var(--radius-md); border: 1px solid rgba(255, 255, 255, 0.06);">
-                            <span class="text-xs text-muted">Next Active Month</span>
-                            <div class="font-bold text-primary" style="font-size: 1.15rem; margin-top: 4px;">${this.escapeHtml(nextMonth)}</div>
-                            <span class="text-xs text-muted mt-2" style="display: block;">Continuous ledger transitions forward</span>
-                        </div>
-                        ${budgets.map(budget => `
-                            <div style="background: rgba(255, 255, 255, 0.02); padding: 14px;">
-                                <span class="text-xs text-muted">${budget.countryCode} Available Budget</span>
-                                <div class="font-bold text-success privacy-blur">${this.formatMoney(budget.nextTotalAvailable, budget.currency)}</div>
-                                <span class="text-xs text-muted">Regular ${this.formatMoney(budget.nextBaseBudget, budget.currency)} + rollover ${this.formatMoney(budget.rolloverAdded, budget.currency)}</span>
-                            </div>
-                        `).join('')}
-                    </div>
-
-                    <div style="padding: 12px; background: rgba(0, 0, 0, 0.2); border-radius: var(--radius-sm); font-size: 0.8rem; color: var(--text-secondary);">
-                        All ${Object.keys(storage.state.wallets || {}).length} wallets will open with their exact continuous closing balances.
-                    </div>
-                </div>
-            `;
-        } else if (step === 5) {
-            // STEP 5: Confirm Closing
-            contentEl.innerHTML = `
-                <div style="display: flex; flex-direction: column; gap: 14px;">
-                    <div style="padding: 16px 20px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: var(--radius-md); text-align: center;">
-                        <div style="width: 44px; height: 44px; border-radius: 50%; background: rgba(16, 185, 129, 0.2); color: #34d399; display: flex; align-items: center; justify-content: center; margin: 0 auto 10px;">
-                            <i data-lucide="lock" style="width: 22px; height: 22px;"></i>
-                        </div>
-                        <h3 style="margin: 0 0 6px 0; font-size: 1.15rem; font-weight: 600;">Final Confirmation: Close Month ${this.escapeHtml(curMonth)}</h3>
-                        <p class="text-xs text-muted" style="margin: 0;">
-                            Month <code>${curMonth}</code> will be sealed against further transaction edits. The application will advance to active month <code>${nextMonth}</code>.
-                        </p>
-                    </div>
-
-                    <div style="padding: 12px 14px; background: rgba(255, 255, 255, 0.02); border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.05); font-size: 0.82rem; color: var(--text-secondary); line-height: 1.5; display: flex; flex-direction: column; gap: 6px;">
-                        <div style="display: flex; align-items: center; gap: 8px;"><i data-lucide="lock" style="width: 14px; height: 14px; color: var(--emerald); flex-shrink: 0;"></i><span>Transactions in ${this.escapeHtml(curMonth)} will be locked against future edits or accidental deletion.</span></div>
-                        <div style="display: flex; align-items: center; gap: 8px;"><i data-lucide="check" style="width: 14px; height: 14px; color: var(--emerald); flex-shrink: 0;"></i><span>Wallet balances continue seamlessly into ${this.escapeHtml(nextMonth)} without artificial resets.</span></div>
-                        <div style="display: flex; align-items: center; gap: 8px;"><i data-lucide="check" style="width: 14px; height: 14px; color: var(--emerald); flex-shrink: 0;"></i><span>Continuous transaction ledger remains intact across all historical periods.</span></div>
-                    </div>
-                </div>
-            `;
-        }
-
-        if (window.lucide && typeof window.lucide.createIcons === 'function') {
-            lucide.createIcons();
-        }
+        state.preview = preview.success ? preview : state.preview;
+        this.updateClosingAmounts(preview);
     }
 
-    onClosingBudgetOptionChange(opt) {
-        this.closingWizardState.budgetOption = opt;
-        this.setClosingStep(3);
+    updateClosingAmounts(preview) {
+        document.getElementById('closing-btn-confirm').disabled = this.closingWizardState.busy || !preview.success;
+        document.querySelector('#closing-step-content .month-review-status').textContent = preview.error || '';
+        for (const [code, budget] of Object.entries(preview.countries || {})) {
+            const amounts = document.querySelector(`[data-closing-amounts="${code}"]`);
+            if (amounts) amounts.innerHTML = this.monthReviewValues([
+                ['Incoming rollover', budget.rolloverAdded], ['Next available budget', budget.nextTotalAvailable]
+            ], budget.currency);
+        }
     }
 
     isMonthClosed(monthKey) {
         return typeof walletManager !== 'undefined' ? walletManager.isMonthClosed(monthKey) : false;
     }
 
-    _getClosingBudgetInputs() {
-        return this.closingWizardState.budgetOption === 'manual' &&
-            storage.getActiveCountries().includes('JP') && storage.isBudgetEnabled('JP')
-            ? { JP: { baseBudget: this.closingWizardState.customJpBudget } } : {};
-    }
-
     async executeMonthlyClosing() {
-        const curMonth = this.closingWizardState.monthKey;
-        const nextMonth = this.closingWizardState.nextMonthKey;
-        if (!curMonth || !nextMonth) return;
-
-        if (walletManager.isMonthClosed(curMonth)) {
-            alert(`Month ${curMonth} is already closed and sealed. Duplicate closing operations are prevented.`);
+        const state = this.closingWizardState;
+        if (!state || state.busy || document.getElementById('closing-btn-confirm').disabled) return;
+        state.busy = true;
+        document.getElementById('closing-btn-confirm').disabled = true;
+        let result;
+        try {
+            result = await storage.closeCurrentMonth('Monthly Closing', state.monthKey, state.nextBudgets, state.preview.stateToken);
+        } catch (error) {
+            result = { success: false, error: error.message };
+        }
+        if (this.closingWizardState !== state) return;
+        state.busy = false;
+        if (result && result.success !== false) {
             this.closeClosingWizard();
+            this.renderAfterMonthReview(state.preview.nextMonthKey);
+            this.showToast(`${this.monthReviewLabel(state.monthKey)} is closed.`, 'success');
             return;
         }
-
-        let res;
-        try {
-            res = await storage.runExclusive(
-                () => storage.closeCurrentMonth('Monthly Closing Wizard', curMonth, this._getClosingBudgetInputs()),
-                { expectedRevision: this.closingWizardState.previewRevision }
-            );
-        } catch (error) {
-            res = { success: false, error: error.message };
-        }
-
-        if (res && res.success !== false) {
-            // Close wizard modal
-            this.closeClosingWizard();
-
-            // Refresh all application views
-            this.renderAll();
-            if (this.currentView === 'reports-view') {
-                this.reportMonthKey = nextMonth;
-                this.renderReportsPage();
-            } else if (this.currentView === 'budgets-view') {
-                this.renderBudgetsPage();
-            }
-
-            alert(`Month ${curMonth} successfully closed! Next month ${nextMonth} is now active.`);
+        const updated = storage.getMonthlyClosingPreview(state.monthKey, state.nextBudgets);
+        if (updated.success) {
+            state.preview = updated;
+            this.renderClosingReview();
+            document.getElementById('closing-title').focus({ preventScroll: true });
         } else {
-            alert(res?.error || 'Failed to close month.');
+            this.updateClosingAmounts(updated);
         }
+        this.showToast(result?.error || 'Could not close the month. Try again.', 'warning');
     }
 
     // =========================================================================

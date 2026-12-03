@@ -2581,6 +2581,9 @@ class StorageManager {
                 if (typeof adj.rolloverEnabled !== 'undefined' && typeof adj.rolloverEnabled !== 'boolean') {
                     return { valid: false, error: `rolloverEnabled for ${code} in ${mKey} must be boolean.` };
                 }
+                if (adj.carryForward !== undefined && typeof adj.carryForward !== 'boolean') {
+                    return { valid: false, error: `Choose whether to carry unused budget for ${code}.` };
+                }
             }
         }
         return { valid: true };
@@ -2623,6 +2626,7 @@ class StorageManager {
             totalAvailable: major(available),
             unused: major(unused),
             rolloverEnabled: rollover,
+            canChooseRollover: enabled === true && rollover === true && unused > 0,
             rolloverAdded: major(outgoing),
             carryDecision: resetCarryover ? 'reset' : outgoing === null ? 'unknown' : rollover && enabled ? 'carry' : 'none',
             provenance,
@@ -2638,7 +2642,7 @@ class StorageManager {
             ? { monthlyTotal, rolloverEnabled, enabled } : null;
     }
 
-    getBudgetRecoveryPreview(option = 'review', customAdjustments = {}) {
+    getBudgetRecoveryPreview(option = 'review', customAdjustments = {}, carryForward = {}) {
         const unfinalizedMonths = this.detectUnfinalizedMonths();
         const actualMonth = this.getCurrentMonthKey();
         const countries = this.getActiveCountries();
@@ -2651,6 +2655,10 @@ class StorageManager {
             stateToken: `${actualMonth}:${this.computePersistedStateFingerprint()}`
         };
         const validation = this.validateRecoveryAdjustments(customAdjustments, unfinalizedMonths);
+        if (!carryForward || typeof carryForward !== 'object' || Array.isArray(carryForward) ||
+            Object.entries(carryForward).some(([code, value]) => !countries.includes(code) || typeof value !== 'boolean')) {
+            return { ...response, success: false, canCommit: false, error: 'Choose a rollover decision for a configured country.' };
+        }
         if (!['review', 'continue', 'fresh'].includes(option) || !validation.valid) {
             return { ...response, success: false, canCommit: false, error: validation.error || 'Invalid recovery decision.' };
         }
@@ -2675,8 +2683,7 @@ class StorageManager {
             for (const code of countries) {
                 const current = this.getBudgetConfig(code);
                 const adjustment = option === 'review' ? customAdjustments[monthKey]?.[code] : null;
-                let config = monthKey === trackedMonth ? current : current.enabled ? null
-                    : { enabled: false, monthlyTotal: null, rolloverEnabled: false };
+                let config = monthKey === trackedMonth ? current : null;
                 let provenance = config ? 'tracked_setting' : 'unknown';
                 if (config?.enabled === false) provenance = 'budget_disabled';
 
@@ -2689,15 +2696,16 @@ class StorageManager {
                         rolloverEnabled: adjustment.rolloverEnabled ?? config?.rolloverEnabled
                     };
                     provenance = 'user_confirmed_adjustment';
-                } else if (!config && option === 'continue') {
+                } else if (!config && current.enabled && option === 'continue') {
                     config = known[code];
                     provenance = 'explicit_continuation';
                 }
                 if (config) known[code] = config;
 
+                const reset = option === 'fresh' || carryForward[code] === false;
                 const projection = this._projectBudgetMonth(monthKey, code, config, running[code],
-                    option === 'fresh' && monthKey === period.at(-1), provenance);
-                if (!config || (config.enabled && projection.totalAvailable === null)) {
+                    reset && monthKey === period.at(-1), provenance);
+                if (current.enabled && (!config || (config.enabled && projection.totalAvailable === null))) {
                     missingConfiguration.push({ monthKey, countryCode: code,
                         field: projection.baseBudget === null ? 'budget' : 'incomingRollover' });
                 }
@@ -2710,7 +2718,7 @@ class StorageManager {
         for (const code of countries) {
             const config = this.getBudgetConfig(code);
             const baseBudget = Number(config.monthlyTotal || 0);
-            const carryover = option === 'fresh' || !config.enabled ? 0 : running[code];
+            const carryover = option === 'fresh' || carryForward[code] === false || !config.enabled ? 0 : running[code];
             activeMonthSummary.countries[code] = {
                 countryCode: code, currency: CountryConfig.get(code).currency,
                 enabled: config.enabled, isConfigured: config.enabled, baseBudget, carryover,
@@ -2758,11 +2766,11 @@ class StorageManager {
         this.state.budgetRecoveryState = this.state.unfinalizedMonths.length ? 'BUDGET_RECOVERY_REQUIRED' : 'RESOLVED';
     }
 
-    commitBudgetRecovery(option = 'review', customAdjustments = {}, previewStateToken = null) {
+    commitBudgetRecovery(option = 'review', customAdjustments = {}, previewStateToken = null, carryForward = {}) {
         if (!this.isInsideExclusiveTransaction()) {
-            return this.runExclusive(() => this.commitBudgetRecovery(option, customAdjustments, previewStateToken));
+            return this.runExclusive(() => this.commitBudgetRecovery(option, customAdjustments, previewStateToken, carryForward));
         }
-        const preview = this.getBudgetRecoveryPreview(option, customAdjustments);
+        const preview = this.getBudgetRecoveryPreview(option, customAdjustments, carryForward);
         if (preview.unfinalizedMonths.length === 0) {
             return { success: false, code: 'ALREADY_FINALIZED', error: 'These months are already finalized.' };
         }
@@ -2859,7 +2867,8 @@ class StorageManager {
         const countries = {};
         for (const code of this.getActiveCountries()) {
             const config = this.getBudgetConfig(code);
-            const budget = this._projectBudgetMonth(monthKey, code, config, this.getCarryover(code), false, 'tracked_setting');
+            const budget = this._projectBudgetMonth(monthKey, code, config, this.getCarryover(code),
+                nextBudgets[code]?.carryForward === false, 'tracked_setting');
             const nextBaseBudget = Number(nextBudgets[code]?.baseBudget ?? config.monthlyTotal ?? 0);
             if (config.enabled && budget.totalAvailable === null) {
                 return { success: false, error: `Budget settings for ${code} could not be verified.` };
@@ -2868,15 +2877,18 @@ class StorageManager {
             budget.nextTotalAvailable = config.enabled ? this.sumBudgetAmounts(code, nextBaseBudget, budget.rolloverAdded) : 0;
             countries[code] = budget;
         }
-        return { success: true, monthKey, nextMonthKey, countries };
+        return {
+            success: true, monthKey, nextMonthKey, countries,
+            stateToken: `${monthKey}:${this.computePersistedStateFingerprint()}`
+        };
     }
 
-    closeCurrentMonth(reason = 'Manual Close', targetMonthKey = null, nextBudgets = {}) {
+    closeCurrentMonth(reason = 'Manual Close', targetMonthKey = null, nextBudgets = {}, previewStateToken = null) {
         const monthKey = targetMonthKey || this.state.currentMonthKey || this.getCurrentMonthKey();
         const closed = this.state.closedMonths?.[monthKey];
         if (!this.isInsideExclusiveTransaction()) {
             if (closed?.status === 'closed') return closed;
-            return this.runExclusive(() => this.closeCurrentMonth(reason, monthKey, nextBudgets)).then(result =>
+            return this.runExclusive(() => this.closeCurrentMonth(reason, monthKey, nextBudgets, previewStateToken)).then(result =>
                 result?.code === 'ALREADY_FINALIZED' ? this.state.closedMonths?.[monthKey] : result);
         }
         if (closed?.status === 'closed') {
@@ -2884,6 +2896,9 @@ class StorageManager {
         }
         const preview = this.getMonthlyClosingPreview(monthKey, nextBudgets);
         if (!preview.success) return preview;
+        if (previewStateToken !== null && previewStateToken !== preview.stateToken) {
+            return { success: false, conflict: true, error: 'Your records changed. Review the updated amounts before closing.' };
+        }
         const snapshot = this._closingSnapshot(monthKey, reason, preview.countries);
         for (const [code, budget] of Object.entries(preview.countries)) {
             if (!this.state.budgets?.[code]) continue;

@@ -721,14 +721,13 @@
                                 <i data-lucide="alert-circle"></i>
                             </div>
                             <div class="recovery-banner-text">
-                                <strong id="recovery-banner-title">Budget Reconciliation Required</strong>
-                                <span id="recovery-banner-desc">Unfinalized accounting months detected. New transactions
-                                    and automatic rollover are paused until budget history is reconciled.</span>
+                                <strong id="recovery-banner-title">Month review needed</strong>
+                                <span id="recovery-banner-desc">Review the months that ended before adding new transactions.</span>
                             </div>
                         </div>
                         <button class="btn btn-sm btn-primary recovery-banner-btn"
                             onclick="app.openBudgetRecoveryModal()">
-                            <span>Review & Reconcile</span>
+                            <span>Review months</span>
                             <i data-lucide="arrow-right" style="width: 14px; height: 14px;"></i>
                         </button>
                     </div>
@@ -1334,7 +1333,7 @@
                             <!-- JAPAN ANALYTICS WORKSPACE -->
                             <div id="analytics-jp-workspace" class="analytics-workspace">
                                 <!-- KPI Cards Grid -->
-                                <div class="analytics-kpi-grid">
+                                <div data-regional-analytics class="analytics-kpi-grid">
                                     <div class="card analytics-kpi-card">
                                         <div class="kpi-header">
                                             <span class="kpi-title">Total Income</span>
@@ -1432,34 +1431,34 @@
                                 </details>
 
                                 <!-- Spending Trend Chart -->
-                                <div class="card analytics-chart-card">
+                                <div data-regional-analytics class="card analytics-chart-card">
                                     <div class="chart-card-header">
                                         <div class="chart-title-group">
-                                            <h3 data-type-role="panel-heading">Spending Trend (Japan)</h3>
-                                            <p class="text-muted text-xs">Expense trajectory across selected period</p>
+                                            <h3 data-type-role="panel-heading">Spending Trend</h3>
+                                            <p class="text-muted text-xs"><span id="jp-trend-description">Expenses by day</span></p>
                                         </div>
-                                        <div class="segmented-control" id="jp-trend-granularity-control">
+                                        <div class="segmented-control" id="jp-trend-granularity-control" role="group" aria-label="Spending trend granularity">
                                             <button class="segment-btn active" data-granularity="daily"
-                                                onclick="app.setJpTrendGranularity('daily')">Daily</button>
+                                                onclick="app.setAnalyticsGranularity('daily')">Daily</button>
                                             <button class="segment-btn" data-granularity="weekly"
-                                                onclick="app.setJpTrendGranularity('weekly')">Weekly</button>
+                                                onclick="app.setAnalyticsGranularity('weekly')">Weekly</button>
                                             <button class="segment-btn" data-granularity="monthly"
-                                                onclick="app.setJpTrendGranularity('monthly')">Monthly</button>
+                                                onclick="app.setAnalyticsGranularity('monthly')">Monthly</button>
                                         </div>
                                     </div>
                                     <div class="chart-canvas-wrap trend-canvas-wrap">
-                                        <canvas id="jp-trend-chart"></canvas>
+                                        <canvas id="jp-trend-chart" role="img" aria-label="Spending trend"></canvas>
                                     </div>
                                 </div>
 
                                 <!-- Category Breakdown & Drilldown Grid -->
-                                <div class="analytics-breakdown-grid">
+                                <div data-regional-analytics class="analytics-breakdown-grid">
                                     <!-- Donut Chart -->
                                     <div class="card analytics-donut-card">
                                         <div class="chart-card-header">
                                             <div class="chart-title-group">
                                                 <h3 data-type-role="panel-heading">Category Breakdown</h3>
-                                                <p class="text-muted text-xs">Share of analytical spending</p>
+                                                <p class="text-muted text-xs">Share of spending in the selected period</p>
                                             </div>
                                         </div>
                                         <div class="chart-canvas-wrap donut-canvas-wrap">
@@ -1472,7 +1471,7 @@
                                         <div class="chart-card-header">
                                             <div class="chart-title-group">
                                                 <h3 data-type-role="panel-heading">Categories Ranked</h3>
-                                                <p class="text-muted text-xs">Click a category to inspect transactions
+                                                <p class="text-muted text-xs">Select a category to see its transactions
                                                 </p>
                                             </div>
                                             <span class="text-xs text-muted" id="jp-category-count-label">0
@@ -1485,7 +1484,7 @@
                                 </div>
 
                                 <!-- Category Drill-Down Transaction Drawer / Section -->
-                                <div class="card analytics-drilldown-card" id="jp-drilldown-section"
+                                <div data-regional-analytics class="card analytics-drilldown-card" id="jp-drilldown-section"
                                     style="display: none;">
                                     <div class="chart-card-header">
                                         <div class="chart-title-group">
@@ -1505,11 +1504,11 @@
                                 <!-- Budget Performance & Financial Insights Grid -->
                                 <div class="analytics-insights-grid">
                                     <!-- Budget Performance -->
-                                    <div class="card budget-perf-card">
+                                    <div data-regional-analytics class="card budget-perf-card">
                                         <div class="chart-card-header">
                                             <div class="chart-title-group">
                                                 <h3 data-type-role="panel-heading">Budget Performance</h3>
-                                                <p class="text-muted text-xs">Monthly allocation vs actual spend</p>
+                                                <p class="text-muted text-xs">Available allowance and spending</p>
                                             </div>
                                         </div>
                                         <div class="budget-perf-body" id="jp-budget-perf-body">
@@ -1533,190 +1532,8 @@
                                 </div>
                             </div>
 
-                            <!-- INDIA ANALYTICS WORKSPACE (Simplified Financial Overview) -->
-                            <div id="analytics-in-workspace" class="analytics-workspace" style="display: none;">
-                                <!-- KPI Cards Grid -->
-                                <div class="analytics-kpi-grid in-kpi-grid">
-                                    <div class="card analytics-kpi-card">
-                                        <div class="kpi-header">
-                                            <span class="kpi-title">Total Indian Expenses</span>
-                                            <div class="kpi-icon-wrap expense"><i data-lucide="arrow-up-right"></i>
-                                            </div>
-                                        </div>
-                                        <div class="kpi-value-row">
-                                            <span class="kpi-value text-rose privacy-blur" data-figure="kpi"
-                                                id="in-kpi-expenses">₹0</span>
-                                        </div>
-                                        <div class="kpi-meta" id="in-kpi-expenses-meta">
-                                            <span class="delta-neutral">This month</span>
-                                        </div>
-                                    </div>
-
-                                    <div class="card analytics-kpi-card">
-                                        <div class="kpi-header">
-                                            <span class="kpi-title">Average Weekly Spend</span>
-                                            <div class="kpi-icon-wrap savings"><i data-lucide="calendar"></i></div>
-                                        </div>
-                                        <div class="kpi-value-row">
-                                            <span class="kpi-value text-primary privacy-blur" data-figure="kpi"
-                                                id="in-kpi-weekly-avg">₹0</span>
-                                        </div>
-                                        <div class="kpi-meta">
-                                            <span class="text-faint">Paced over active weeks</span>
-                                        </div>
-                                    </div>
-
-                                    <div class="card analytics-kpi-card">
-                                        <div class="kpi-header">
-                                            <span class="kpi-title">Period Comparison</span>
-                                            <div class="kpi-icon-wrap rate"><i data-lucide="trending-up"></i></div>
-                                        </div>
-                                        <div class="kpi-value-row">
-                                            <span class="kpi-value" id="in-kpi-comparison">--</span>
-                                        </div>
-                                        <div class="kpi-meta" id="in-kpi-comparison-meta">
-                                            <span class="text-faint">No comparison available</span>
-                                        </div>
-                                    </div>
-
-                                    <div class="card analytics-kpi-card">
-                                        <div class="kpi-header">
-                                            <span class="kpi-title">Transactions Recorded</span>
-                                            <div class="kpi-icon-wrap income"><i data-lucide="receipt"></i></div>
-                                        </div>
-                                        <div class="kpi-value-row">
-                                            <span class="kpi-value" id="in-kpi-count">0</span>
-                                        </div>
-                                        <div class="kpi-meta">
-                                            <span class="text-faint">In selected period</span>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <!-- India Spending Trend Chart -->
-                                <div class="card analytics-chart-card">
-                                    <div class="chart-card-header">
-                                        <div class="chart-title-group">
-                                            <h3 data-type-role="panel-heading">Weekly Spending Trend (India)</h3>
-                                            <p class="text-muted text-xs">Paced weekly expenditure in INR (₹)</p>
-                                        </div>
-                                    </div>
-                                    <div class="chart-canvas-wrap trend-canvas-wrap">
-                                        <canvas id="in-trend-chart"></canvas>
-                                    </div>
-                                </div>
-
-                                <!-- India Recent Transactions -->
-                                <div class="card">
-                                    <div class="chart-card-header">
-                                        <div class="chart-title-group">
-                                            <h3 data-type-role="panel-heading">Recent Indian Transactions</h3>
-                                            <p class="text-muted text-xs">Direct financial log without artificial
-                                                micro-categorization</p>
-                                        </div>
-                                        <button class="btn btn-ghost btn-sm"
-                                            onclick="app.viewTransactionsWithFilter({ region: 'IN' })">
-                                            <span>View in Ledger</span>
-                                            <i data-lucide="arrow-right"></i>
-                                        </button>
-                                    </div>
-                                    <div class="in-recent-tx-list" id="in-recent-tx-list">
-                                        <!-- Recent India transactions injected dynamically -->
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- GERMANY ANALYTICS WORKSPACE -->
-                            <div id="analytics-de-workspace" class="analytics-workspace" style="display: none;">
-                                <!-- KPI Cards Grid -->
-                                <div class="analytics-kpi-grid in-kpi-grid">
-                                    <div class="card analytics-kpi-card">
-                                        <div class="kpi-header">
-                                            <span class="kpi-title">Total German Expenses</span>
-                                            <div class="kpi-icon-wrap expense"><i data-lucide="arrow-up-right"></i>
-                                            </div>
-                                        </div>
-                                        <div class="kpi-value-row">
-                                            <span class="kpi-value text-rose privacy-blur" data-figure="kpi"
-                                                id="de-kpi-expenses">€0</span>
-                                        </div>
-                                        <div class="kpi-meta" id="de-kpi-expenses-meta">
-                                            <span class="delta-neutral">This month</span>
-                                        </div>
-                                    </div>
-
-                                    <div class="card analytics-kpi-card">
-                                        <div class="kpi-header">
-                                            <span class="kpi-title">Average Weekly Spend</span>
-                                            <div class="kpi-icon-wrap savings"><i data-lucide="calendar"></i></div>
-                                        </div>
-                                        <div class="kpi-value-row">
-                                            <span class="kpi-value text-primary privacy-blur" data-figure="kpi"
-                                                id="de-kpi-weekly-avg">€0</span>
-                                        </div>
-                                        <div class="kpi-meta">
-                                            <span class="text-faint">Paced over active weeks</span>
-                                        </div>
-                                    </div>
-
-                                    <div class="card analytics-kpi-card">
-                                        <div class="kpi-header">
-                                            <span class="kpi-title">Period Comparison</span>
-                                            <div class="kpi-icon-wrap rate"><i data-lucide="trending-up"></i></div>
-                                        </div>
-                                        <div class="kpi-value-row">
-                                            <span class="kpi-value" id="de-kpi-comparison">--</span>
-                                        </div>
-                                        <div class="kpi-meta" id="de-kpi-comparison-meta">
-                                            <span class="text-faint">No comparison available</span>
-                                        </div>
-                                    </div>
-
-                                    <div class="card analytics-kpi-card">
-                                        <div class="kpi-header">
-                                            <span class="kpi-title">Transactions Recorded</span>
-                                            <div class="kpi-icon-wrap income"><i data-lucide="receipt"></i></div>
-                                        </div>
-                                        <div class="kpi-value-row">
-                                            <span class="kpi-value" id="de-kpi-count">0</span>
-                                        </div>
-                                        <div class="kpi-meta">
-                                            <span class="text-faint">In selected period</span>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <!-- Germany Spending Trend Chart -->
-                                <div class="card analytics-chart-card">
-                                    <div class="chart-card-header">
-                                        <div class="chart-title-group">
-                                            <h3 data-type-role="panel-heading">Weekly Spending Trend (Germany)</h3>
-                                            <p class="text-muted text-xs">Paced weekly expenditure in EUR (€)</p>
-                                        </div>
-                                    </div>
-                                    <div class="chart-canvas-wrap trend-canvas-wrap">
-                                        <canvas id="de-trend-chart"></canvas>
-                                    </div>
-                                </div>
-
-                                <!-- Germany Recent Transactions -->
-                                <div class="card">
-                                    <div class="chart-card-header">
-                                        <div class="chart-title-group">
-                                            <h3 data-type-role="panel-heading">Recent German Transactions</h3>
-                                            <p class="text-muted text-xs">Direct financial log for Germany</p>
-                                        </div>
-                                        <button class="btn btn-ghost btn-sm"
-                                            onclick="app.viewTransactionsWithFilter({ region: 'DE' })">
-                                            <span>View in Ledger</span>
-                                            <i data-lucide="arrow-right"></i>
-                                        </button>
-                                    </div>
-                                    <div class="in-recent-tx-list" id="de-recent-tx-list">
-                                        <!-- Recent Germany transactions injected dynamically -->
-                                    </div>
-                                </div>
-                            </div>
+                            <div id="analytics-in-workspace" class="analytics-workspace" style="display:none;"></div>
+                            <div id="analytics-de-workspace" class="analytics-workspace" style="display:none;"></div>
                         </div>
                     </section>
 
@@ -3299,7 +3116,6 @@
                     </button>
                     <span class="focus-header-divider" id="focus-header-divider" style="display: none;">/</span>
                     <div class="focus-title-group" id="focus-title-group">
-                        <span class="focus-title-badge" id="focus-type-badge">Country Portfolio</span>
                         <h3 id="focus-modal-title">Japan Overview</h3>
                     </div>
                 </div>
@@ -3770,94 +3586,57 @@
         </div>
     </div>
 
-    <!-- Guided Monthly Closing Modal -->
     <div class="closing-modal-backdrop" id="closing-wizard-modal"
+        role="dialog" aria-modal="true" aria-labelledby="closing-title" aria-describedby="closing-wizard-subtitle"
         onclick="if(event.target===this) app.closeClosingWizard()">
-        <div class="closing-modal-sheet" onclick="event.stopPropagation()">
+        <div class="closing-modal-sheet">
             <div class="closing-modal-header">
                 <div>
-                    <h3 style="margin:0; font-size: 1.15rem; font-weight: 600;">Monthly Financial Closing</h3>
-                    <p class="text-xs text-muted" id="closing-wizard-subtitle" style="margin: 4px 0 0 0;">Guided monthly
-                        balance reconciliation and budget rollover</p>
+                    <h3 id="closing-title" tabindex="-1">Close month</h3>
+                    <p class="text-xs text-muted" id="closing-wizard-subtitle">Closing locks transactions for this month.</p>
                 </div>
-                <button class="icon-btn" onclick="app.closeClosingWizard()" title="Close wizard">
-                    <i data-lucide="x"></i>
-                </button>
-            </div>
-
-            <div class="closing-steps-nav" id="closing-steps-nav">
-                <div class="closing-step-pill active" id="closing-pill-1" onclick="app.setClosingStep(1)">
-                    <span>1</span> Summary
-                </div>
-                <div class="closing-step-pill" id="closing-pill-2" onclick="app.setClosingStep(2)">
-                    <span>2</span> Balances
-                </div>
-                <div class="closing-step-pill" id="closing-pill-3" onclick="app.setClosingStep(3)">
-                    <span>3</span> Next Budgets
-                </div>
-                <div class="closing-step-pill" id="closing-pill-4" onclick="app.setClosingStep(4)">
-                    <span>4</span> Opening Preview
-                </div>
-                <div class="closing-step-pill" id="closing-pill-5" onclick="app.setClosingStep(5)">
-                    <span>5</span> Confirm
+                <div class="month-review-header-actions">
+                    <button type="button" class="icon-btn global-privacy-btn" onclick="app.togglePrivacy()" aria-label="Reveal monetary values">
+                        <i data-lucide="eye-off"></i>
+                    </button>
+                    <button type="button" class="icon-btn" onclick="app.closeClosingWizard()" aria-label="Close monthly review">
+                        <i data-lucide="x"></i>
+                    </button>
                 </div>
             </div>
-
-            <div class="closing-modal-body" id="closing-step-content">
-                <!-- Dynamically rendered step content -->
-            </div>
-
+            <div class="closing-modal-body" id="closing-step-content"></div>
             <div class="closing-modal-footer">
-                <button class="btn btn-secondary" id="closing-btn-prev"
-                    onclick="app.setClosingStep(app.closingWizardState.step - 1)">
-                    <i data-lucide="arrow-left" style="width: 14px; height: 14px;"></i>
-                    <span>Back</span>
+                <button type="button" class="btn btn-secondary" onclick="app.closeClosingWizard()">Cancel</button>
+                <button type="button" class="btn btn-primary" id="closing-btn-confirm" onclick="app.executeMonthlyClosing()">
+                    <span>Confirm &amp; close month</span>
                 </button>
-                <div style="display: flex; gap: 10px;">
-                    <button class="btn btn-secondary" onclick="app.closeClosingWizard()">Cancel</button>
-                    <button class="btn btn-primary" id="closing-btn-next"
-                        onclick="app.setClosingStep(app.closingWizardState.step + 1)">
-                        <span>Continue</span>
-                        <i data-lucide="arrow-right" style="width: 14px; height: 14px;"></i>
-                    </button>
-                    <button class="btn btn-primary" id="closing-btn-confirm" data-action-accent="warning"
-                        style="display:none;" onclick="app.executeMonthlyClosing()">
-                        <i data-lucide="lock" style="width: 14px; height: 14px;"></i>
-                        <span>Confirm & Close Month</span>
-                    </button>
-                </div>
             </div>
         </div>
     </div>
 
-    <!-- Budget Recovery & Reconciliation Modal -->
     <div class="closing-modal-backdrop" id="budget-recovery-modal"
+        role="dialog" aria-modal="true" aria-labelledby="budget-recovery-title" aria-describedby="budget-recovery-subtitle"
         onclick="if(event.target===this) app.closeBudgetRecoveryModal()">
-        <div class="closing-modal-sheet budget-recovery-sheet" onclick="event.stopPropagation()">
+        <div class="closing-modal-sheet budget-recovery-sheet">
             <div class="closing-modal-header">
                 <div>
-                    <h3 style="margin:0; font-size: 1.15rem; font-weight: 600;">Welcome Back</h3>
-                    <p class="text-xs text-muted" id="budget-recovery-subtitle" style="margin: 4px 0 0 0;">
-                        We found some months that haven't been finalized. Review your budget history before continuing.
-                    </p>
+                    <h3 id="budget-recovery-title" tabindex="-1">Start a new month</h3>
+                    <p class="text-xs text-muted" id="budget-recovery-subtitle"></p>
                 </div>
-                <button class="icon-btn" onclick="app.closeBudgetRecoveryModal()"
-                    title="Remind me later (read-only mode)">
-                    <i data-lucide="x"></i>
-                </button>
+                <div class="month-review-header-actions">
+                    <button type="button" class="icon-btn global-privacy-btn" onclick="app.togglePrivacy()" aria-label="Reveal monetary values">
+                        <i data-lucide="eye-off"></i>
+                    </button>
+                    <button type="button" class="icon-btn" onclick="app.closeBudgetRecoveryModal()" aria-label="Close monthly review">
+                        <i data-lucide="x"></i>
+                    </button>
+                </div>
             </div>
-
-            <div class="closing-modal-body budget-recovery-body" id="budget-recovery-content">
-                <!-- Dynamically rendered recovery options, review table, and preview -->
-            </div>
-
+            <div class="closing-modal-body budget-recovery-body" id="budget-recovery-content"></div>
             <div class="closing-modal-footer">
-                <button class="btn btn-secondary" onclick="app.closeBudgetRecoveryModal()">
-                    <span>Remind Me Later (Read-Only)</span>
-                </button>
-                <button class="btn btn-primary" id="btn-confirm-recovery" onclick="app.confirmBudgetRecovery()">
-                    <i data-lucide="check" style="width: 14px; height: 14px;"></i>
-                    <span>Confirm & Apply Recovery</span>
+                <button type="button" class="btn btn-secondary" onclick="app.closeBudgetRecoveryModal()">Review later</button>
+                <button type="button" class="btn btn-primary" id="btn-confirm-recovery" onclick="app.confirmBudgetRecovery()">
+                    <span>Confirm &amp; start month</span>
                 </button>
             </div>
         </div>
