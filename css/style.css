@@ -3024,6 +3024,11 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
     word-break: break-word;
 }
 
+.auth-form {
+    display: flex;
+    flex-direction: column;
+}
+
 .auth-field-group {
     margin-bottom: 20px;
 }
@@ -3100,6 +3105,14 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
 
 .auth-input::placeholder {
     color: rgba(255, 255, 255, 0.28);
+}
+
+.auth-form .auth-input::placeholder {
+    color: var(--text-muted);
+}
+
+.auth-form .auth-input[type="email"] {
+    padding-inline-end: 14px;
 }
 
 .auth-input:focus {
@@ -3311,6 +3324,7 @@ body:has(#reset-password-screen:not([style*="display: none"])) .top-bar {
 .auth-forgot-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 @media (min-width: 1024.01px) {
+    #auth-screen .auth-divider { margin-inline: clamp(20px, calc(100vw - 1024px + 20px), 48px); }
     #auth-screen .auth-form-pane { padding-block-start: 63px; }
     #auth-screen .auth-wallet-showcase { inline-size: 550px; }
 }
