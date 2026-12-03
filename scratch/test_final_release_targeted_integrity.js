@@ -544,6 +544,64 @@ async function runReleaseGateTests() {
             duplicate.code === 'ALREADY_FINALIZED' && localStorage.getItem(key) === finalized);
     }
 
+    {
+        const { storage, localStorage } = createHarness();
+        storage.getCurrentMonthKey = () => '2026-10';
+        storage.state.currentMonthKey = '2026-10';
+        storage.state.preferences.onboardingCompleted = true;
+        storage.state.preferences.activeCountries = ['JP', 'IN', 'DE'];
+        storage.state.budgets = {
+            JP: { enabled: true, monthlyTotal: 10000, carryover: 500, rolloverEnabled: true },
+            IN: { enabled: true, monthlyTotal: 100.20, carryover: 0, rolloverEnabled: true },
+            DE: { enabled: false, monthlyTotal: 200, carryover: 0, rolloverEnabled: false }
+        };
+        storage.state.transactions = [
+            { id: 'oct-jp', type: 'expense', amount: 3000, region: 'JP', date: '2026-10-15' },
+            { id: 'oct-in', type: 'expense', amount: 70.10, region: 'IN', date: '2026-10-15' }
+        ];
+        storage.saveData();
+        const nextBudgets = { JP: { baseBudget: 12000 }, IN: { baseBudget: 105.15, carryForward: false } };
+        const manual = storage.getMonthlyClosingPreview('2026-10', nextBudgets);
+        check('F04.22: Manual preview applies independent rollover choices and next regular budgets',
+            manual.success && manual.countries.JP.nextTotalAvailable === 19500 &&
+            manual.countries.IN.nextTotalAvailable === 105.15 &&
+            manual.countries.IN.unused === 30.10 && manual.countries.IN.rolloverAdded === 0 &&
+            manual.countries.DE.canChooseRollover === false);
+
+        storage.state.transactions[0].amount = 3500;
+        storage.saveData();
+        const key = storage.getActiveStorageKey();
+        const afterEdit = localStorage.getItem(key);
+        const staleManual = await storage.closeCurrentMonth('Stale manual preview', '2026-10', nextBudgets, manual.stateToken);
+        check('F04.23: Manual closing rejects a stale preview without writing',
+            staleManual.conflict === true && localStorage.getItem(key) === afterEdit);
+
+        storage.getCurrentMonthKey = () => '2026-11';
+        const choices = { JP: true, IN: false };
+        const recovery = storage.getBudgetRecoveryPreview('review', {}, choices);
+        check('F04.24: Recovery permits a separate decision for each country',
+            recovery.canCommit && recovery.activeMonthSummary.countries.JP.totalAvailable === 17000 &&
+            recovery.activeMonthSummary.countries.IN.totalAvailable === 100.20);
+        const invalid = await storage.commitBudgetRecovery('review', {}, recovery.stateToken, { JP: 'true' });
+        check('F04.25: Recovery rejects a non-boolean rollover decision without writing',
+            invalid.success === false && localStorage.getItem(key) === afterEdit);
+
+        storage.state.transactions[1].amount = 72.10;
+        storage.saveData();
+        const revised = localStorage.getItem(key);
+        const stale = await storage.commitBudgetRecovery('review', {}, recovery.stateToken, choices);
+        check('F04.26: Recovery rejects a stale preview without finalizing the month',
+            stale.conflict === true && localStorage.getItem(key) === revised && !storage.state.closedMonths['2026-10']);
+
+        for (const budget of Object.values(storage.state.budgets)) budget.enabled = false;
+        storage.getCurrentMonthKey = () => '2026-12';
+        const disabled = storage.getBudgetRecoveryPreview();
+        check('F04.27: Disabled budgets need no choice and missing history remains unknown',
+            disabled.canCommit && !disabled.requiresBudgetDecision &&
+            disabled.monthsPreview[1].countries.JP.baseBudget === null &&
+            disabled.activeMonthSummary.countries.JP.carryover === 0);
+    }
+
     // -------------------------------------------------------------------------
     // FINDING F05: Consistent Transaction Calendar Date Validation
     // -------------------------------------------------------------------------

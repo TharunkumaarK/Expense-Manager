@@ -108,6 +108,11 @@ test.describe('Responsive Layouts and Modal Lifecycle Consistency', () => {
         const focusOverlay = page.locator('#focus-overlay');
         await expect(focusOverlay).toHaveClass(/active/);
         await expect(focusOverlay).toBeVisible();
+        await expect(focusOverlay.locator('#focus-modal-title')).toContainText('Japan');
+        await expect(focusOverlay).toContainText('Total Balance');
+        await expect(focusOverlay).toContainText('Salary Account');
+        await expect(focusOverlay.locator('#focus-type-badge')).toHaveCount(0);
+        await expect(focusOverlay.getByText('Country Portfolio', { exact: true })).toHaveCount(0);
         await page.keyboard.press('Escape');
         await expect(focusOverlay).not.toHaveClass(/active/);
 

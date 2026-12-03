@@ -40,28 +40,21 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 
 ### PROD-005 — Inconsistent country analytics
 - **Priority:** P2
-- **Status:** Confirmed - Open (Tracked in `tests/e2e/analytics.spec.js`)
-- **Affected Modules:** `js/app.js` (`renderJapanAnalytics`, `renderIndiaAnalytics`, `switchAnalyticsCountry`), `index.html` (`#analytics-view`)
-- **Risk:** Japan and India use separate analytics codepaths and DOM cards; enabling/disabling budgeting can hide or alter core analytics (`openCategoryDrilldown` and category exclusions check `storage.isBudgetEnabled('JP')`).
-- **Verification Status:** Tracked in browser regression suite verifying core spending/cash-flow analytics visibility when budgeting is disabled.
-- **Acceptance Criteria:** Core cash-flow and spending analytics remain accessible for all active countries regardless of per-country budgeting toggle state.
+- **Status:** Resolved in Phase 3B.
+- Japan, India, and Germany share period controls, ordinary income and expenses, net cash flow, spending trends, and category drilldown. Budget controls depend on applicable settings. The ledger retains access to deactivated countries with historical records.
+- **Verification:** The normal `PROD-005` browser regression exercises budgeting-disabled category drilldown and Japan's expense exclusion controls.
 
 ### PROD-006 — Hardcoded Indian chart granularity
 - **Priority:** P2
-- **Status:** Confirmed - Open (Reproduced in Phase 1 Playwright test as expected failure)
-- **Affected Modules:** `js/charts.js` (`renderInSpendingTrend`, line 326), `js/app.js` (`renderIndiaAnalytics`), `index.html`
-- **Root Cause:** `charts.renderInSpendingTrend()` calls `this.getSpendingTrendSeries(transactions, 'weekly')` unconditionally and has no daily/weekly/monthly granularity selector like Japan (`#jp-trend-granularity-control`).
-- **Risk:** Users managing INR cannot switch trend granularity between daily, weekly, and monthly views.
-- **Verification Status:** Browser test in `tests/e2e/analytics.spec.js` verifies missing India granularity selector (`PROD-006`).
-- **Acceptance Criteria:** India analytics exposes daily, weekly, and monthly granularity controls matching Japan parity.
+- **Status:** Resolved in Phase 3B.
+- Configured countries share daily, Monday-based weekly, and monthly spending buckets within the selected period. The dataset uses country currency precision and includes zero-spend intervals.
+- **Verification:** The normal `PROD-006` browser regression asserts chart datasets, country and period changes, empty periods, and Chart.js instance replacement.
 
 ### PROD-007 — Wallet and country balance popup styling
 - **Priority:** P3
-- **Status:** Confirmed - Open (Tracked in `tests/e2e/responsive-modals.spec.js`)
-- **Affected Modules:** `index.html` (`#focus-type-badge` "Country Portfolio" at line 3196), `js/app.js` (`openCountryExpansion`, `openWalletFocus`), `css/style.css`
-- **Risk:** Minor visual inconsistency (redundant rectangular badge label inside the focus overlay header).
-- **Verification Status:** Documented and covered by focus-overlay visibility/layout checks.
-- **Acceptance Criteria:** Redundant rectangular metadata badge simplified or removed cleanly without redesigning the focus overlay.
+- **Status:** Resolved in Phase 3B.
+- Removed the redundant country and wallet type badge from the balance popup. Country or wallet identity, the balance, and existing privacy behavior are preserved.
+- **Verification:** `tests/e2e/responsive-modals.spec.js` checks the visible country identity, balance and account breakdown, absence of the badge, and Escape dismissal.
 
 ### PROD-008 — Unnecessary HTTP 406 for new users
 - **Priority:** P3
@@ -71,21 +64,15 @@ Tracks confirmed production defects and technical stabilization items. Issues ma
 
 ### PROD-009 — Monthly closing and budget recovery responsiveness
 - **Priority:** P1
-- **Status:** Confirmed - Open (Reproduced at 320px/360px/390px viewports in `tests/e2e/closing-recovery.spec.js`)
-- **Affected Modules:** `css/style.css` (`.closing-modal-backdrop`, `.closing-modal-sheet`, `.budget-recovery-sheet`, `.recovery-options-group`, `.recovery-country-row`), `index.html`, `js/app.js`
-- **Root Cause:** `.recovery-options-group` (`grid-template-columns: repeat(3, 1fr)`) and `.recovery-country-row` (`grid-template-columns: 140px 1fr 1fr 1fr 1fr`) have no mobile `@media (max-width: ...)` collapse rules inside `css/style.css`, forcing horizontal overflow/cramped columns on mobile viewports (`320px`, `360px`, `390px`).
-- **Risk:** Users opening missed-month budget recovery on a phone encounter horizontal clipping, cramped inputs, or obstructed action buttons.
-- **Verification Status:** Reproduced across mobile viewports (`320px`, `360px`, `390px`, `430px`) in `tests/e2e/closing-recovery.spec.js` checking horizontal overflow, button reachability, and scroll accessibility (`PROD-009`).
-- **Acceptance Criteria:** Both `#closing-wizard-modal` and `#budget-recovery-modal` render cleanly down to `320px` with zero horizontal overflow, readable multi-column-collapsed rows, working vertical scroll, and unobstructed confirmation/cancel buttons.
+- **Status:** Resolved in deterministic Phase 3B coverage.
+- Monthly closing and missed-month review share a vertically scrolling body, bounded width, and a reachable footer.
+- **Verification:** Independent geometry tests cover both dialogs at 320 × 667, 360 × 740, 390 × 844, 430 × 932, 768 × 1024, and 1280 × 800. The fixture includes long values and advanced recovery inputs. Physical iOS Safari verification remains part of release review.
 
 ### PROD-010 — Confusing monthly closing and rollover workflow
 - **Priority:** P1
-- **Status:** Financial calculations and state transitions corrected in Phase 3A. Presentation and interaction remain open for Phase 3B.
-- **Affected Modules:** `js/app.js` (closing wizard and recovery modal), `js/storage.js` (`getBudgetRecoveryPreview`, `commitBudgetRecovery`, `getMonthlyClosingPreview`)
-- **Risk:** Users encountering an ordinary missed-month transition face opaque accounting jargon ("Unfinalized Accounting Period", "Review Missed Months / Continue Previous / Start Fresh", sparse numeric columns) instead of a clear explanation of prior budget, actual spending, unused budget, carry-forward decision, and resulting new-month available budget.
-- **Verification:** `tests/e2e/closing-recovery.spec.js` and `scratch/test_final_release_targeted_integrity.js` cover read-only previews, rollover boundaries, disabled budgeting, missing history, and pending recovery after a cloud failure. The financial preview contract is documented in [Financial Rules and Invariants](FINANCIAL_INVARIANTS.md#4-budgets-rollover--monthly-closing).
-- **Acceptance Criteria:** Plain-language transition UX clearly surfacing previous available budget, actual spent, unused difference, carry-forward choice, and resulting available budget while preserving exact rollover invariants and explicit confirmation.
-
+- **Status:** Resolved in Phase 3A and Phase 3B.
+- Manual closing uses a single review. A known single missed month offers a shorter transition with separate country rollover choices. Multiple missed months and unavailable settings use chronological, expandable review. The financial engine owns the allowance projections and exclusive, token-checked commit.
+- **Verification:** Browser and financial regressions cover independent choices, disabled budgeting, missing history, deferral, stale previews, duplicate finalization, and persistence across reload. Finalization preserves wallet balances and the ledger.
 
 ### PROD-011 — Onboarding exit and draft management
 
