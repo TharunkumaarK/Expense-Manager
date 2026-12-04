@@ -26,7 +26,7 @@ Expense Manager separates automated verification into three distinct layers so f
   - `scratch/test_budgets_pass4.js`, `scratch/test_wallets_pass5.js`, `scratch/test_wallet_rename_cascading.js`
   - `scratch/test_loan_tracker_logging.js`, `scratch/test_loan_configurable_percentage.js`, `scratch/test_loan_deletion_and_tenure.js`, `scratch/test_loan_region_settings.js`
   - `scratch/test_phase1_final_corrections.js`, `scratch/test_ux_simplification_phase1.js`
-  - `scratch/test_phase5_financial_engine.py` (static architecture checks and a synthetic legacy ledger in local Chrome, when available)
+  - `scratch/test_phase5_financial_engine.py` (16 static architecture checks using Python stdlib only, plus `--static-only` flag; optional Chrome CDP suite requires `websockets` pinned in `requirements-qa.txt` when Chrome is available)
 - **Legacy Scratch Script Triage (Task J Audit):**
 
 | Script | Observation on Phase 2A `test` HEAD | Root Cause | Disposition |

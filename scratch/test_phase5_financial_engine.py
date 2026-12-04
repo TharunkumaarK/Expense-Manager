@@ -19,7 +19,6 @@ import base64
 import asyncio
 import subprocess
 import urllib.request
-import websockets
 
 CHROME_BIN = '/usr/bin/google-chrome'
 if not os.path.exists(CHROME_BIN):
@@ -98,11 +97,18 @@ async def run_phase5_tests():
         print("\n❌ Static checks failed. Aborting dynamic browser suite.")
         return False
 
+    if '--static-only' in sys.argv[1:]:
+        print(f"\n✅ Static-only mode: all {len(static_checks)} static architecture and financial integrity checks PASSED.")
+        return True
+
     if not os.path.exists(CHROME_BIN):
         print(f"\n⚠️  [ENVIRONMENT LIMITATION] Chrome binary not found at '{CHROME_BIN}'.")
         print(f"✅ All {len(static_checks)} static architecture and financial integrity checks PASSED.")
         print("Note: Headless CDP browser execution requires Google Chrome installed in environment.")
         return True
+
+    # Import optional CDP dependency only when entering browser-based execution.
+    import websockets
 
     # -------------------------------------------------------------------------
     # 2. Launch Headless Chrome for Live Dynamic DOM Execution
@@ -122,15 +128,25 @@ async def run_phase5_tests():
     ]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(2)
 
     try:
         targets_url = f"http://127.0.0.1:{port}/json"
-        with urllib.request.urlopen(targets_url) as resp:
-            targets = json.loads(resp.read().decode())
+        targets = None
+        last_err = None
+        for _ in range(50):
+            try:
+                with urllib.request.urlopen(targets_url) as resp:
+                    targets = json.loads(resp.read().decode())
+                if any(t.get("type") == "page" for t in targets):
+                    break
+            except Exception as exc:
+                last_err = exc
+            time.sleep(0.2)
+        if not targets:
+            raise RuntimeError(f"Headless Chrome CDP endpoint failed to respond on port {port}: {last_err}")
         ws_url = [t for t in targets if t.get("type") == "page"][0]["webSocketDebuggerUrl"]
 
-        async with websockets.connect(ws_url) as ws:
+        async with websockets.connect(ws_url, max_size=None) as ws:
             msg_id = 0
             async def send(method, params=None):
                 nonlocal msg_id
