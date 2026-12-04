@@ -17,7 +17,7 @@ const suites = [
     { name: 'Loan Region Settings', cmd: ['node', ['scratch/test_loan_region_settings.js']] },
     { name: 'Phase 1 Corrections & Remittance Format', cmd: ['node', ['scratch/test_phase1_final_corrections.js']] },
     { name: 'Phase 1 UX Simplification Checks', cmd: ['node', ['scratch/test_ux_simplification_phase1.js']] },
-    { name: 'Financial Engine Static Architecture', cmd: ['python3', ['scratch/test_phase5_financial_engine.py']] }
+    { name: 'Financial Engine Static Architecture', cmd: ['python3', ['scratch/test_phase5_financial_engine.py', '--static-only']] }
 ];
 
 let passed = 0;

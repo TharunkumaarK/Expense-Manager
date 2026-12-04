@@ -11,16 +11,24 @@ on:
       - test
       - main
   workflow_dispatch:
+    inputs:
+      run_live_integration:
+        description: Authorize mutations on the two disposable development accounts
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 concurrency:
-  group: qa-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: qa-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   dev-qa:
     name: Development QA
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' || github.base_ref != 'main'
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref != 'main')
     timeout-minutes: 20
 
     steps:
@@ -37,9 +45,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
-      - name: Install Python QA dependencies
-        run: python -m pip install --no-cache-dir -r requirements-qa.txt
 
       - name: Install dependencies cleanly from lockfile
         run: npm ci
@@ -90,7 +95,7 @@ jobs:
   prod-release-gate:
     name: Production Release Gate
     runs-on: ubuntu-latest
-    if: (github.event_name == 'pull_request' && github.base_ref == 'main') || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test')
     timeout-minutes: 25
 
     steps:
@@ -107,9 +112,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
-      - name: Install Python QA dependencies
-        run: python -m pip install --no-cache-dir -r requirements-qa.txt
 
       - name: Install dependencies cleanly from lockfile
         run: npm ci
@@ -138,10 +140,8 @@ jobs:
   live-dev-integration:
     name: Live Dev Supabase Release Evidence
     runs-on: ubuntu-latest
-    # Only a manually approved run of the protected test branch receives credentials.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test'
-    permissions:
-      contents: read
+    needs: prod-release-gate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test' && inputs.run_live_integration
     environment: dev-integration
     timeout-minutes: 20
     steps:

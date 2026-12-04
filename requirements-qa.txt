@@ -1,3 +1,2 @@
-# Reproducible Python QA dependencies for clean CI runners
-# Required only when optional Chrome CDP checks run in scratch/test_phase5_financial_engine.py
+# Optional Chrome CDP checks in scratch/test_phase5_financial_engine.py
 websockets==15.0.1
